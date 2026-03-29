@@ -1,0 +1,6 @@
+fastmcp>=2.0.0
+playwright>=1.40.0
+Pillow>=10.0.0
+requests>=2.31.0
+paramiko>=3.4.0
+cryptography>=42.0.0

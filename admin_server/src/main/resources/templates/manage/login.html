@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html th:lang="${#locale.language}" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <title th:text="#{login.title}">AI-Ops</title>
+    <style>
+        body { font-family: system-ui, sans-serif; background: #0f1419; color: #e7ecf3; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+        .card { background: #1a2332; padding: 2rem; border-radius: 12px; width: 100%; max-width: 380px; border: 1px solid #2d3a4f; }
+        h1 { font-size: 1.2rem; margin: 0 0 1rem; }
+        .lang { font-size: 0.75rem; margin-bottom: 0.75rem; color: #8b9bb4; }
+        .lang a { color: #58a6ff; margin-right: 0.5rem; }
+        label { display: block; font-size: 0.85rem; color: #8b9bb4; margin-bottom: 0.35rem; }
+        input[type="password"], input[type="text"] { width: 100%; padding: 0.55rem; border-radius: 6px; border: 1px solid #2d3a4f; background: #0f1419; color: #e7ecf3; box-sizing: border-box; }
+        .field { margin-bottom: 0.85rem; }
+        button { margin-top: 0.5rem; width: 100%; padding: 0.6rem; background: #3d8bfd; color: #fff; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; }
+        .err { color: #f85149; font-size: 0.85rem; margin-top: 0.75rem; }
+        .hint { font-size: 0.75rem; color: #8b9bb4; margin-top: 1rem; line-height: 1.4; }
+    </style>
+</head>
+<body>
+<div class="card">
+    <div class="lang">
+        <span th:text="#{common.lang.switch}">Language</span>:
+        <a th:href="@{/manage/login(lang='zh_CN')}" th:text="#{common.lang.zh}">中文</a>
+        <a th:href="@{/manage/login(lang='en')}" th:text="#{common.lang.en}">English</a>
+    </div>
+    <h1 th:text="#{login.heading}">AI-Ops</h1>
+    <form th:action="@{/manage/login}" method="post">
+        <div class="field">
+            <label for="username" th:text="#{login.user}">User</label>
+            <input type="text" id="username" name="username" autocomplete="username" required/>
+        </div>
+        <div class="field">
+            <label for="password" th:text="#{login.password}">Password</label>
+            <input type="password" id="password" name="password" autocomplete="current-password" required/>
+        </div>
+        <button type="submit" th:text="#{login.submit}">Sign in</button>
+    </form>
+    <p class="err" th:if="${param.error != null}" th:text="#{login.error}">Error</p>
+    <p class="hint" th:text="#{login.hint}">Hint</p>
+</div>
+</body>
+</html>

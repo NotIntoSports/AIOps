@@ -1,0 +1,29 @@
+# SQLite 运行时数据（不提交库内业务数据）
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+
+# Java / Maven
+**/target/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+*.egg-info/
+.eggs/
+dist/*.egg
+
+# PyInstaller 中间产物（可重现）
+client_exe/build/
+
+# IDE（可选个人配置）
+.idea/
+
+# 系统
+.DS_Store
+Thumbs.db

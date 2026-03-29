@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html th:lang="${#locale.language}" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <title th:text="#{codes.page_title}">AI-Ops</title>
+    <style>
+        body { font-family: system-ui, sans-serif; background: #0f1419; color: #e7ecf3; margin: 0; padding: 1.25rem; }
+        a { color: #58a6ff; }
+        header { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: 1.25rem; }
+        h1 { font-size: 1.25rem; margin: 0; }
+        .lang { font-size: 0.75rem; color: #8b9bb4; }
+        .lang a { margin-right: 0.5rem; }
+        .card { background: #1a2332; border: 1px solid #2d3a4f; border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
+        table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+        th, td { text-align: left; padding: 0.5rem 0.4rem; border-bottom: 1px solid #2d3a4f; }
+        th { color: #8b9bb4; font-weight: 500; }
+        .on { color: #3fb950; }
+        .off { color: #8b9bb4; }
+        .revoked { color: #f85149; }
+        .quota { color: #d29922; }
+        .bar { height: 8px; background: #30363d; border-radius: 4px; overflow: hidden; min-width: 80px; }
+        .bar > i { display: block; height: 100%; background: #3d8bfd; }
+        form.inline { display: inline; }
+        button, .btn { padding: 0.35rem 0.65rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.8rem; }
+        .btn-danger { background: #f85149; color: #fff; }
+        .btn-muted { background: #30363d; color: #e7ecf3; }
+        .btn-primary { background: #3d8bfd; color: #fff; }
+        label { font-size: 0.8rem; color: #8b9bb4; }
+        input[type="number"], textarea { background: #0f1419; border: 1px solid #2d3a4f; color: #e7ecf3; padding: 0.4rem; border-radius: 6px; }
+        textarea { width: 100%; min-height: 4rem; font-family: monospace; font-size: 0.75rem; box-sizing: border-box; }
+        .mono { font-family: ui-monospace, monospace; font-size: 0.75rem; word-break: break-all; }
+    </style>
+</head>
+<body>
+<header>
+    <h1 th:text="#{codes.heading}">Codes</h1>
+    <div class="lang">
+        <span th:text="#{common.lang.switch}">Lang</span>:
+        <a th:href="@{/manage(lang='zh_CN')}" th:text="#{common.lang.zh}">中文</a>
+        <a th:href="@{/manage(lang='en')}" th:text="#{common.lang.en}">EN</a>
+    </div>
+    <nav>
+        <a href="/manage/providers" th:text="#{nav.providers}">Providers</a>
+        <span> · </span>
+        <a href="/manage/logout" th:text="#{nav.logout}">Out</a>
+    </nav>
+</header>
+
+<div class="card" th:if="${generatedPack != null}">
+    <strong th:text="#{codes.generated_title}">Pack</strong>
+    <textarea readonly th:text="${generatedPack}"></textarea>
+</div>
+
+<div class="card">
+    <h2 style="margin-top:0;font-size:1rem;" th:text="#{codes.generate_title}">Gen</h2>
+    <p style="font-size:0.8rem;color:#8b9bb4;margin:0 0 0.75rem;" th:text="#{codes.embed_hint(${publicBaseUrl})}">url</p>
+    <p style="font-size:0.8rem;color:#8b9bb4;margin:0 0 0.75rem;"
+       th:text="#{codes.validity_hint(${defaultValidityHours},${maxValidityHours})}">hint</p>
+    <form th:action="@{/manage/auth-codes/generate}" method="post" style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:flex-end;">
+        <div>
+            <label for="totalQuota" th:text="#{codes.label.quota}">Quota</label><br/>
+            <input type="number" id="totalQuota" name="totalQuota" value="100000" min="1" required/>
+        </div>
+        <div>
+            <label for="validityHours" th:text="#{codes.label.hours}">Hours</label><br/>
+            <input type="number" id="validityHours" name="validityHours"
+                   th:value="${defaultValidityHours}"
+                   min="1" th:attr="max=${maxValidityHours}" required/>
+        </div>
+        <button type="submit" class="btn-primary" th:text="#{codes.btn.generate}">Go</button>
+    </form>
+</div>
+
+<div class="card" style="overflow:auto;">
+    <table>
+        <thead>
+        <tr>
+            <th th:text="#{codes.th.id}">ID</th>
+            <th th:text="#{codes.th.uuid}">UUID</th>
+            <th th:text="#{codes.th.status}">St</th>
+            <th th:text="#{codes.th.online}">On</th>
+            <th th:text="#{codes.th.hostname}">H</th>
+            <th th:text="#{codes.th.ip}">IP</th>
+            <th th:text="#{codes.th.mac}">MAC</th>
+            <th th:text="#{codes.th.usage}">U</th>
+            <th th:text="#{codes.th.heartbeat}">Hb</th>
+            <th th:text="#{codes.th.actions}">Ac</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr th:each="c : ${codes}"
+            th:with="online=${c.lastHeartbeat != null and T(java.time.Duration).between(c.lastHeartbeat, now).getSeconds() le onlineSeconds}">
+            <td th:text="${c.id}">1</td>
+            <td class="mono" th:text="${c.code}">uuid</td>
+            <td th:classappend="${c.status == 'REVOKED'} ? 'revoked' : (${c.status == 'QUOTA_EXHAUSTED'} ? 'quota' : '')" th:text="${c.status}">ACTIVE</td>
+            <td th:classappend="${online} ? 'on' : 'off'" th:text="${online} ? #{codes.online} : #{codes.offline}">—</td>
+            <td th:text="${c.lastComputerName ?: '—'}">—</td>
+            <td class="mono" th:text="${c.lastIp ?: '—'}">—</td>
+            <td class="mono" th:text="${c.bindMac ?: '—'}">—</td>
+            <td th:with="pct=${c.totalQuota > 0 ? (100.0 * c.usedTokens / c.totalQuota) : 0}, w=${pct > 100 ? 100 : pct}">
+                <span th:text="|${c.usedTokens} / ${c.totalQuota}|">0 / 0</span>
+                <div class="bar">
+                    <i th:style="'width:' + ${w} + '%'"></i>
+                </div>
+            </td>
+            <td class="mono" th:text="${c.lastHeartbeat != null} ? ${#temporals.format(c.lastHeartbeat, 'yyyy-MM-dd HH:mm:ss')} : '—'">—</td>
+            <td>
+                <form class="inline" th:action="@{/manage/auth-codes/{id}/revoke(id=${c.id})}" method="post"
+                      th:onsubmit="|return confirm([[#{codes.confirm.revoke}]])|;">
+                    <button type="submit" class="btn-danger" th:text="#{codes.btn.revoke}">Rv</button>
+                </form>
+                <form class="inline" th:action="@{/manage/auth-codes/{id}/reset-usage(id=${c.id})}" method="post"
+                      th:onsubmit="|return confirm([[#{codes.confirm.reset}]])|;">
+                    <button type="submit" class="btn-muted" th:text="#{codes.btn.reset}">Rs</button>
+                </form>
+            </td>
+        </tr>
+        </tbody>
+    </table>
+</div>
+</body>
+</html>

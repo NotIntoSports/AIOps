@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html th:lang="${#locale.language}" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <title th:text="#{providers.page_title}">AI-Ops</title>
+    <style>
+        body { font-family: system-ui, sans-serif; background: #0f1419; color: #e7ecf3; margin: 0; padding: 1.25rem; }
+        a { color: #58a6ff; }
+        header { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: 1.25rem; }
+        h1 { font-size: 1.25rem; margin: 0; }
+        .lang { font-size: 0.75rem; color: #8b9bb4; }
+        .lang a { margin-right: 0.5rem; }
+        .card { background: #1a2332; border: 1px solid #2d3a4f; border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
+        table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+        th, td { text-align: left; padding: 0.5rem 0.4rem; border-bottom: 1px solid #2d3a4f; }
+        th { color: #8b9bb4; }
+        .active { color: #3fb950; }
+        .inactive { color: #8b9bb4; }
+        label { font-size: 0.8rem; color: #8b9bb4; display: block; margin-bottom: 0.2rem; }
+        input[type="text"], input[type="number"], select { width: 100%; max-width: 420px; padding: 0.45rem; border-radius: 6px; border: 1px solid #2d3a4f; background: #0f1419; color: #e7ecf3; box-sizing: border-box; }
+        .row { margin-bottom: 0.65rem; }
+        button { padding: 0.4rem 0.75rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.8rem; }
+        .btn-on { background: #238636; color: #fff; }
+        .btn-off { background: #30363d; color: #e7ecf3; }
+        .btn-del { background: #f85149; color: #fff; }
+        .mono { font-family: ui-monospace, monospace; font-size: 0.75rem; }
+        form.inline { display: inline; margin-right: 0.35rem; }
+    </style>
+</head>
+<body>
+<header>
+    <h1 th:text="#{providers.heading}">Providers</h1>
+    <div class="lang">
+        <span th:text="#{common.lang.switch}">Lang</span>:
+        <a th:href="@{/manage/providers(lang='zh_CN')}" th:text="#{common.lang.zh}">中文</a>
+        <a th:href="@{/manage/providers(lang='en')}" th:text="#{common.lang.en}">EN</a>
+    </div>
+    <nav>
+        <a href="/manage" th:text="#{nav.codes}">Codes</a>
+        <span> · </span>
+        <a href="/manage/logout" th:text="#{nav.logout}">Out</a>
+    </nav>
+</header>
+
+<div class="card">
+    <h2 style="margin-top:0;font-size:1rem;" th:text="#{providers.add_title}">Add</h2>
+    <form th:action="@{/manage/providers}" method="post">
+        <div class="row">
+            <label for="name" th:text="#{providers.label.name}">Name</label>
+            <input type="text" id="name" name="name" th:placeholder="#{providers.ph.name}" required/>
+        </div>
+        <div class="row">
+            <label for="model" th:text="#{providers.label.model}">Model</label>
+            <input type="text" id="model" name="model" th:placeholder="#{providers.ph.model}" required/>
+        </div>
+        <div class="row">
+            <label for="apiKey" th:text="#{providers.label.key}">Key</label>
+            <input type="text" id="apiKey" name="apiKey" autocomplete="off" required/>
+        </div>
+        <div class="row">
+            <label for="baseUrlVendor" th:text="#{providers.label.base}">Base</label>
+            <select id="baseUrlVendor" th:title="#{providers.vendor.title}">
+                <option value="https://api.openai.com/v1">OpenAI · api.openai.com</option>
+                <option value="https://api.deepseek.com/v1">DeepSeek</option>
+                <option value="https://api.moonshot.cn/v1">Moonshot · Kimi</option>
+                <option value="https://open.bigmodel.cn/api/paas/v4">Zhipu GLM</option>
+                <option value="https://dashscope.aliyuncs.com/compatible-mode/v1">Alibaba DashScope</option>
+                <option value="https://api.hunyuan.cloud.tencent.com/v1">Tencent Hunyuan</option>
+                <option value="https://api.baichuan-ai.com/v1">Baichuan</option>
+                <option value="https://api.minimax.chat/v1">MiniMax</option>
+                <option value="https://api.siliconflow.cn/v1">SiliconFlow</option>
+                <option value="https://api.groq.com/openai/v1">Groq</option>
+                <option value="https://api.together.xyz/v1">Together AI</option>
+                <option value="https://api.fireworks.ai/inference/v1">Fireworks AI</option>
+                <option value="https://api.mistral.ai/v1">Mistral AI</option>
+                <option value="https://api.x.ai/v1">xAI Grok</option>
+                <option value="https://openrouter.ai/api/v1">OpenRouter</option>
+                <option value="https://api.cohere.ai/v1">Cohere</option>
+                <option value="https://api.nvidia.com/v1">NVIDIA NIM</option>
+                <option value="__custom__" th:text="#{providers.custom_opt}">Custom</option>
+            </select>
+            <input type="text" name="baseUrl" id="baseUrl" value="https://api.openai.com/v1" required
+                   th:placeholder="#{providers.ph.custom}" style="margin-top:0.4rem;"/>
+            <p style="font-size:0.72rem;color:#8b9bb4;margin:0.35rem 0 0;" th:text="#{providers.base_hint}">hint</p>
+        </div>
+        <script th:inline="javascript">
+            (function () {
+                var sel = document.getElementById('baseUrlVendor');
+                var inp = document.getElementById('baseUrl');
+                var detail = /*[[#{providers.ph.custom_detail}]]*/ '';
+                if (!sel || !inp) return;
+                sel.addEventListener('change', function () {
+                    var v = sel.value;
+                    if (v === '__custom__') {
+                        inp.value = '';
+                        inp.placeholder = detail;
+                        inp.focus();
+                    } else {
+                        inp.value = v;
+                        inp.placeholder = /*[[#{providers.ph.custom}]]*/ '';
+                    }
+                });
+            })();
+        </script>
+        <div class="row">
+            <label for="sortOrder" th:text="#{providers.label.sort}">Sort</label>
+            <input type="number" id="sortOrder" name="sortOrder" value="0"/>
+        </div>
+        <div class="row">
+            <label><input type="checkbox" name="active" value="true"/> <span th:text="#{providers.label.active}">active</span></label>
+        </div>
+        <button type="submit" class="btn-on" th:text="#{providers.submit}">Save</button>
+    </form>
+</div>
+
+<div class="card" style="overflow:auto;">
+    <table>
+        <thead>
+        <tr>
+            <th th:text="#{providers.table.order}">#</th>
+            <th th:text="#{providers.table.name}">Name</th>
+            <th th:text="#{providers.table.model}">Model</th>
+            <th th:text="#{providers.table.url}">URL</th>
+            <th th:text="#{providers.table.key}">Key</th>
+            <th th:text="#{providers.table.state}">St</th>
+            <th th:text="#{providers.table.actions}">Ac</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr th:each="p : ${providers}">
+            <td th:text="${p.sortOrder}">0</td>
+            <td th:text="${p.name}">—</td>
+            <td class="mono" th:text="${p.model}">—</td>
+            <td class="mono" th:text="${p.baseUrl}">—</td>
+            <td class="mono" th:text="${#strings.length(p.apiKey) > 4 ? '••••' + #strings.substring(p.apiKey, #strings.length(p.apiKey) - 4, #strings.length(p.apiKey)) : '••••'}">••••</td>
+            <td th:classappend="${p.active} ? 'active' : 'inactive'" th:text="${p.active} ? #{providers.state.on} : #{providers.state.off}">—</td>
+            <td>
+                <form class="inline" th:action="@{/manage/providers/{id}/toggle(id=${p.id})}" method="post">
+                    <button type="submit" th:class="${p.active} ? 'btn-off' : 'btn-on'"
+                            th:text="${p.active} ? #{providers.btn.disable} : #{providers.btn.enable}">T</button>
+                </form>
+                <form class="inline" th:action="@{/manage/providers/{id}/delete(id=${p.id})}" method="post"
+                      th:onsubmit="|return confirm([[#{providers.confirm.delete}]])|;">
+                    <button type="submit" class="btn-del" th:text="#{providers.btn.delete}">Del</button>
+                </form>
+            </td>
+        </tr>
+        </tbody>
+    </table>
+</div>
+</body>
+</html>

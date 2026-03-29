@@ -1,0 +1,41 @@
+package com.aiops.admin.config;
+
+import lombok.Data;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
+
+@Data
+@Component
+@ConfigurationProperties(prefix = "aiops")
+public class AiOpsProperties {
+
+    /** 为空则运行时按本机局域网 IPv4 + server.port 自动生成嵌入地址；可设域名或固定 IP。 */
+    private String publicBaseUrl = "";
+    /** Local directory containing manifest.json and artifact files (zip). */
+    private String runtimeRepoDir = "./runtime-repo";
+    private Client client = new Client();
+    private Manage manage = new Manage();
+    /** 授权码默认有效期等策略（绑定 aiops.auth-code.*） */
+    private AuthCodePolicy authCode = new AuthCodePolicy();
+
+    @Data
+    public static class Client {
+        private String minVersion = "2.0";
+    }
+
+    @Data
+    public static class AuthCodePolicy {
+        /** 管理端生成表单默认有效时长（小时） */
+        private int defaultValidityHours = 6;
+        /** 手动可选最长时间（小时），最大 24 */
+        private int maxValidityHours = 24;
+    }
+
+    @Data
+    public static class Manage {
+        /** 管理后台登录用户名（浏览器或 Basic / X-Admin-User）。 */
+        private String username = "admin";
+        /** 管理后台登录密码（浏览器或 Basic / X-Admin-Password）。 */
+        private String password = "";
+    }
+}
