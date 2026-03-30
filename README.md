@@ -22,13 +22,13 @@
 | **对话与工具** | `/v1/chat` 代理 OpenAI 兼容接口；支持 **`ssh_execute`**、**`exec_ssh_batch`**、**`web_verify`**、**`runtime_exec`**（`.runtime` 目录下执行）。发往控端前会在 `messages` 前注入 **本机集群 SSH 摘要**与 **运维约定**（要求模型按 exit_code 校验步骤、失败时给出修复思路；输出摘要与 **`ops_log.md`** 对齐）。**回车发送**对话；可 **附加图片** 或（Windows）**拖拽文件**到附图区/日志区。对话进行中可 **中断** 本轮请求。 |
 | **服务器资产（数据库）** | 控端 **`server_assets`** 表与 **`AuthCode`** 多对一绑定；REST **`/api/assets`**（`licenseId` + **MAC** 鉴权）。字段含 **别名、IP、端口、用户名**；**不在云端存 SSH 密码**（密码仍仅存客户端 **`.aiops` 本地加密**）。客户端登录成功后 **拉取合并** 清单；添加/删除集群行时 **创建/删除** 对应资产记录。 |
 | **心跳与配额** | 约每 30s `/heartbeat`；`revoked` / `quota_exhausted` 时客户端退出；Token 在服务端累加审计。**额度用尽**时服务端将授权码状态置为 **`QUOTA_EXHAUSTED`**，自动拒绝 `/auth`、对话与视觉（与作废一致地「停服」）。 |
-| **授权码期限** | 自**生成时刻**起按 **小时** 失效：管理端默认 **6 小时**，表单可选手动 **1～24 小时**（最长一天）。配置：`aiops.auth-code.default-validity-hours`（**`AIOPS_AUTH_DEFAULT_HOURS`**）、`aiops.auth-code.max-validity-hours`（**`AIOPS_AUTH_MAX_HOURS`**，默认 24）。 |
-| **管理端实时刷新** | 授权码列表页每 **5 秒**自动拉取最新设备状态（在线/离线、机器名、IP、MAC、心跳、额度、**累计消耗**、**创建时间**），默认无需手动刷新页面。**「中控台」** 仅当设备 **在线**（心跳窗口内）可点；离线置灰；详情弹窗展示累计消耗与创建时间。**「重置消耗」** 只清零周期内已用量，**不重置累计消耗**（`lifetime_used_tokens`）。 |
+| **授权码期限** | 自**生成时刻**起按 **小时** 失效：管理端默认 **6 小时**，表单可选手动 **1～24 小时**（最长一天）。当你在“生成授权码”修改有效时长后，后续生成会沿用该值作为新默认（直到再次修改）。配置：`aiops.auth-code.default-validity-hours`（**`AIOPS_AUTH_DEFAULT_HOURS`**）、`aiops.auth-code.max-validity-hours`（**`AIOPS_AUTH_MAX_HOURS`**，默认 24）。 |
+| **管理端实时刷新** | 授权码列表页每 **5 秒**自动拉取最新设备状态（在线/离线、机器名、IP、MAC、心跳、额度、**累计消耗**、**创建时间**），默认无需手动刷新页面。支持状态筛选（**全部 / 仅启用中 / 仅作废**）与 **UUID 关键字搜索**，并在刷新后保持筛选。**「中控台」** 仅当设备 **在线**（心跳窗口内）可点；离线置灰。详情弹窗展示累计消耗、创建时间、UUID。新增**模型消耗统计**卡片：仅显示已使用模型，按 tokens 降序分页（默认前 4 条），并展示当前总消耗 tokens。**「重置消耗」** 只清零周期内已用量，**不重置累计消耗**（`lifetime_used_tokens`）。 |
 | **界面语言** | **管理端** Thymeleaf + `messages*.properties`（默认/简中/英），`MessageSource` 使用 **`ReloadableResourceBundleMessageSource`** + **`classpath:messages`**、UTF-8；页眉切换 **中文 / English**（`?lang=zh_CN` \| `en`，写入 Session）。**客户端** 顶栏语言下拉，偏好写入 **`.aiops/ui-locale.txt`**（`ui_i18n.py`）。 |
 | **厂商线路** | 新增 AI 线路时 **Base URL** 提供**主流云 / API 机构**下拉（OpenAI、DeepSeek、通义、混元、Groq、OpenRouter 等），选定后自动填入文本框；**自定义**用于 Azure 资源域名、自建网关等。 |
 | **环境预检与下发** | 登录前预检（系统 DLL、网络、`/api/sys/manifest`）；缺失组件可流式下载至 `.runtime/`；支持按需热加载。 |
 | **MCP 与 UI 自动化验收** | 原生 **Browser-use 级**能力：`FastMCP("OpsPro-Agent")` 提供 **`web_verify`**、**`exec_ssh_batch`** / **`cluster-exec`**、**`list-servers`** / **`list_servers`**、**`test-servers`**、**`probe-server`**、**`execute-command`** 等；GUI 默认启动 **SSE**，监听 **`AIOPS_MCP_BIND`**（默认 **`0.0.0.0`**）+ **`AIOPS_MCP_PORT`**（默认 **8765**），界面展示的地址为 **`http://<本机局域网IP>:端口/sse`**（便于局域网其他机器连接，而非仅 127.0.0.1）。可用 **`AIOPS_MCP_SSE=0`** 关闭。所有工具先校验 **`auth_code`**（`/heartbeat`）。stdio：**`AIOPS_MCP_STDIO=1`**。本机需 `pip install playwright` 且执行 **`playwright install chromium`**；可选 **`windnd`**（Windows）支持拖拽图片到附图区。 |
-| **管理端** | Thymeleaf：授权码、AI 厂商、**中英双语**、Failover；支持「新生成授权码」与列表行**一键复制授权码**；SQLite 持久化。 |
+| **管理端** | Thymeleaf：授权码、AI 厂商、**中英双语**、Failover；支持作废码一键启用、延长有效期（小时/天）与追加额度、模型消耗分页统计；SQLite 持久化。 |
 
 ## 架构
 
@@ -84,13 +84,13 @@ export ADMIN_PASS=your-console-password
 mvn spring-boot:run
 ```
 
-浏览器访问默认 **http://localhost:8080**；SQLite 文件 **`aiops.db`** 位于进程当前工作目录（见 `application.properties`）。
+浏览器访问默认 **http://localhost:3002**；SQLite 文件 **`aiops.db`** 位于进程当前工作目录（见 `application.properties`）。
 
 若 **`mvn spring-boot:run`** 报 **找不到主类**，请先执行 **`mvn compile`**（或 **`mvn package`**）再运行，确保 `target/classes` 已生成。
 
 ### 2. 配置 AI 厂商 API Key（仅服务端）
 
-1. 浏览器打开 **`http://localhost:8080/manage/login`**（可带 **`?lang=en`** 或 **`?lang=zh_CN`** 选语言）
+1. 浏览器打开 **`http://localhost:3002/manage/login`**（可带 **`?lang=en`** 或 **`?lang=zh_CN`** 选语言）
 2. 使用 **`ADMIN_USER`**（默认 `admin`）与 **`ADMIN_PASS`** 登录；脚本可带 **`Authorization: Basic`** 或 **`X-Admin-User`** + **`X-Admin-Password`**
 3. 进入 **AI 厂商配置**，新增线路并填写：
    - **Base URL**（无尾斜杠，例如 `https://api.openai.com/v1`）
@@ -103,7 +103,8 @@ mvn spring-boot:run
 
 1. 在管理页 **生成授权码**（未设置环境变量时嵌入本机局域网地址；设置 `AIOPS_PUBLIC_BASE_URL` 则用该基址）
 2. 运行 Python 客户端，粘贴整段 Base64，点击 **「登录并自检」**
-3. 登录成功后客户端会从控端 **同步该授权码下的服务器资产**（若有）到「集群」列表；在界面新增/删除主机也会 **写回控端数据库**（仅元数据，密码不落库）。登录成功后 **授权码输入行会隐藏**；底部展示 **本机 IP** 与 **SSH 集群摘要**（不展示控端 URL，避免暴露管理端地址）。
+3. 登录成功后客户端会从控端 **同步该授权码下的服务器资产**（若有）到「集群」列表；在界面新增/删除主机也会 **写回控端数据库**（仅元数据，密码不落库）。登录成功后 **授权码输入行会隐藏**；底部展示 **本机 IP**、**当前授权 UUID（可一键复制）** 与 **SSH 集群摘要**（不展示控端 URL，避免暴露管理端地址）。
+4. 客户端会本地记住最近一次成功授权码并在重启后自动登录；点击“**更换授权**”后会清除记忆并要求手动输入新授权码（按授权码隔离会话数据）。
 
 ### 4. Playwright 浏览器环境（web_verify）
 

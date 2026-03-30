@@ -8,6 +8,18 @@
         body { font-family: system-ui, sans-serif; background: #0f1419; color: #e7ecf3; margin: 0; padding: 1.25rem; }
         a { color: #58a6ff; }
         header { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: 1.25rem; }
+        .spacer { flex: 1; }
+        .acct { position: relative; margin-left: auto; }
+        .acct-btn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid #3a4354; background: #4f342f; color: #fff; font-weight: 700; cursor: pointer; }
+        .acct-menu {
+            display: none; position: absolute; right: 0; top: 40px; min-width: 210px; z-index: 30;
+            background: #161b22; border: 1px solid #2d3a4f; border-radius: 10px; padding: 0.55rem;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.38);
+        }
+        .acct.open .acct-menu { display: block; }
+        .acct-user { font-size: 0.8rem; color: #8b9bb4; margin: 0.1rem 0 0.45rem; word-break: break-all; }
+        .acct-menu a { display: block; text-decoration: none; padding: 0.42rem 0.5rem; border-radius: 6px; color: #e7ecf3; font-size: 0.83rem; }
+        .acct-menu a:hover { background: #21262d; }
         h1 { font-size: 1.25rem; margin: 0; }
         .lang { font-size: 0.75rem; color: #8b9bb4; }
         .lang a { margin-right: 0.5rem; }
@@ -67,30 +79,29 @@
         <a th:href="@{/manage(lang='zh_CN')}" th:text="#{common.lang.zh}">中文</a>
         <a th:href="@{/manage(lang='en')}" th:text="#{common.lang.en}">EN</a>
     </div>
+    <div class="spacer"></div>
     <nav>
         <a href="/manage/providers" th:text="#{nav.providers}">Providers</a>
-        <span> · </span>
-        <a href="/manage/logout" th:text="#{nav.logout}">Out</a>
     </nav>
+    <div class="acct" id="acctMenu">
+        <button type="button" class="acct-btn" id="acctBtn"
+                th:text="${#strings.isEmpty(manageUser) ? 'A' : #strings.toUpperCase(#strings.substring(manageUser,0,1))}">A</button>
+        <div class="acct-menu">
+            <div class="acct-user" th:text="${#strings.isEmpty(manageUser) ? 'admin' : manageUser}">admin</div>
+            <a href="#usageStatsCard" th:text="#{nav.usage_stats}">Usage stats</a>
+            <a href="/manage/logout" th:text="#{nav.logout}">Log out</a>
+        </div>
+    </div>
 </header>
 
 <div class="card" th:if="${generatedPack != null}">
     <div class="section-head">
         <strong th:text="#{codes.generated_title}">Pack</strong>
-        <div class="copy-tools">
-            <button type="button"
-                    class="btn btn-muted"
-                    data-copy-target="generatedPack"
-                    data-copy-status="generatedPackCopyStatus"
-                    th:attr="data-copy-success=#{codes.copy.generated_success},data-copy-failure=#{codes.copy.failed}"
-                    th:text="#{codes.btn.copy_pack}">复制授权码</button>
-            <span id="generatedPackCopyStatus" class="copy-status" aria-live="polite"></span>
-        </div>
     </div>
     <textarea id="generatedPack" readonly th:text="${generatedPack}"></textarea>
 </div>
 
-<div class="card">
+<div class="card" id="generateCodeCard">
     <h2 style="margin-top:0;font-size:1rem;" th:text="#{codes.generate_title}">Gen</h2>
     <p style="font-size:0.8rem;color:#8b9bb4;margin:0 0 0.75rem;" th:text="#{codes.embed_hint(${publicBaseUrl})}">url</p>
     <p style="font-size:0.8rem;color:#8b9bb4;margin:0 0 0.75rem;"
@@ -110,11 +121,58 @@
     </form>
 </div>
 
-<div class="card" style="overflow:auto;">
+<div class="card" id="usageStatsCard">
+    <div class="section-head" style="margin-bottom:0.75rem;">
+        <strong th:text="#{usage.title}">模型消耗统计</strong>
+        <span class="copy-status" id="usageTotalLabel" th:text="#{usage.total_tokens(${usageTotalTokens})}">总消耗</span>
+    </div>
+    <table>
+        <thead>
+        <tr>
+            <th th:text="#{usage.th.rank}">#</th>
+            <th th:text="#{usage.th.provider}">Provider</th>
+            <th th:text="#{usage.th.model}">Model</th>
+            <th th:text="#{usage.th.tokens}">Tokens</th>
+            <th th:text="#{usage.th.requests}">Req</th>
+        </tr>
+        </thead>
+        <tbody id="usageTableBody">
+        <tr th:each="u,st : ${usageRows}">
+            <td th:text="${st.index + 1 + usagePage * usageSize}">1</td>
+            <td th:text="${u.provider}">provider</td>
+            <td class="mono" th:text="${u.model}">model</td>
+            <td th:text="${u.tokens}">0</td>
+            <td th:text="${u.requests}">0</td>
+        </tr>
+        </tbody>
+    </table>
+    <div class="section-head" style="margin-top:0.6rem;">
+        <span class="copy-status" id="usagePageState" th:text="|#{usage.page}: ${usagePage + 1} / ${usageTotalPages > 0 ? usageTotalPages : 1}|">page</span>
+        <div class="copy-tools">
+            <button type="button" class="btn btn-muted" id="usagePrevBtn" th:text="#{usage.prev}">上一页</button>
+            <button type="button" class="btn btn-muted" id="usageNextBtn" th:text="#{usage.next}">下一页</button>
+        </div>
+    </div>
+</div>
+
+<div id="codesScroller" class="card" style="overflow:auto;">
     <div class="section-head" style="margin-bottom:0.75rem;">
         <strong th:text="#{codes.live_title}">Live</strong>
-        <span id="autoRefreshState" class="copy-status"
-              th:text="#{codes.auto_refresh.hint(${autoRefreshSeconds})}">Auto refresh</span>
+        <div class="copy-tools">
+            <label for="codeStatusFilter" style="font-size:0.8rem; color:#8b9bb4;" th:text="#{codes.filter.label}">Filter</label>
+            <select id="codeStatusFilter" style="background:#0f1419; border:1px solid #2d3a4f; color:#e7ecf3; padding:0.35rem; border-radius:6px; font-size:0.8rem;">
+                <option value="all" th:text="#{codes.filter.all}">All</option>
+                <option value="active" th:text="#{codes.filter.active}">Active only</option>
+                <option value="revoked" th:text="#{codes.filter.revoked}">Revoked only</option>
+            </select>
+            <label for="codeUuidSearch" style="font-size:0.8rem; color:#8b9bb4;" th:text="#{codes.filter.uuid}">UUID</label>
+            <input id="codeUuidSearch"
+                   type="text"
+                   th:attr="placeholder=#{codes.filter.uuid.ph}"
+                   style="background:#0f1419; border:1px solid #2d3a4f; color:#e7ecf3; padding:0.35rem; border-radius:6px; font-size:0.8rem; width: 14rem;"/>
+            <span id="autoRefreshState" class="copy-status"
+                  th:text="#{codes.auto_refresh.hint(${autoRefreshSeconds})}">Auto refresh</span>
+        </div>
     </div>
     <table>
         <thead>
@@ -127,6 +185,8 @@
             <th th:text="#{codes.th.ip}">IP</th>
             <th th:text="#{codes.th.mac}">MAC</th>
             <th th:text="#{codes.th.usage}">U</th>
+            <th th:text="#{codes.th.lifetime}">Lifetime</th>
+            <th th:text="#{codes.th.ai}">AI</th>
             <th th:text="#{codes.th.heartbeat}">Hb</th>
             <th th:text="#{codes.th.details}">Details</th>
             <th th:text="#{codes.th.ops}">Ops</th>
@@ -135,16 +195,11 @@
         </thead>
         <tbody id="codesTableBody">
         <tr th:each="c : ${codes}"
+            th:attr="data-status=${c.status},data-uuid=${c.code}"
             th:with="online=${c.lastHeartbeat != null and T(java.time.Duration).between(c.lastHeartbeat, now).getSeconds() le onlineSeconds}">
             <td th:text="${c.id}">1</td>
             <td class="mono">
-                <div class="copy-inline">
-                    <span th:text="${c.code}">uuid</span>
-                    <button type="button"
-                            class="btn btn-muted"
-                            th:attr="data-copy-text=${authPacks[c.id]},data-copy-success=#{codes.copy.generated_success},data-copy-failure=#{codes.copy.failed}"
-                            th:text="#{codes.btn.copy_pack}">复制授权码</button>
-                </div>
+                <span th:text="${c.code}">uuid</span>
             </td>
             <td th:classappend="${c.status == 'REVOKED'} ? 'revoked' : (${c.status == 'QUOTA_EXHAUSTED'} ? 'quota' : '')" th:text="${c.status}">ACTIVE</td>
             <td th:classappend="${online} ? 'on' : 'off'" th:text="${online} ? #{codes.online} : #{codes.offline}">—</td>
@@ -157,10 +212,12 @@
                     <i th:style="'width:' + ${w} + '%'"></i>
                 </div>
             </td>
+            <td th:text="${c.lifetimeUsedTokens}">0</td>
+            <td class="mono" th:text="${(c.lastAiProvider != null ? c.lastAiProvider : '—') + (c.lastAiModel != null ? ' / ' + c.lastAiModel : '')}">—</td>
             <td class="mono" th:text="${c.lastHeartbeat != null} ? ${#temporals.format(c.lastHeartbeat, 'yyyy-MM-dd HH:mm:ss')} : '—'">—</td>
             <td>
                 <button type="button" class="btn btn-ghost btn-details"
-                        th:attr="data-lifetime=${c.lifetimeUsedTokens},data-created=${c.createdAt != null ? #temporals.format(c.createdAt, 'yyyy-MM-dd HH:mm:ss') : ''}"
+                        th:attr="data-id=${c.id},data-uuid=${c.code},data-authpack=${authPacks[c.id]},data-lifetime=${c.lifetimeUsedTokens},data-created=${c.createdAt != null ? #temporals.format(c.createdAt, 'yyyy-MM-dd HH:mm:ss') : ''}"
                         th:text="#{codes.btn.details}">详情</button>
             </td>
             <td>
@@ -170,7 +227,16 @@
                       th:text="#{codes.btn.ops_console}" th:title="#{codes.ops_console_offline_hint}">Ops</span>
             </td>
             <td>
-                <form class="inline" th:action="@{/manage/auth-codes/{id}/revoke(id=${c.id})}" method="post"
+                <form class="inline"
+                      th:if="${c.status == 'REVOKED'}"
+                      th:action="@{/manage/auth-codes/{id}/enable(id=${c.id})}"
+                      method="post">
+                    <button type="submit" class="btn-primary" th:text="#{codes.btn.enable}">Enable</button>
+                </form>
+                <form class="inline"
+                      th:unless="${c.status == 'REVOKED'}"
+                      th:action="@{/manage/auth-codes/{id}/revoke(id=${c.id})}"
+                      method="post"
                       th:onsubmit="|return confirm([[#{codes.confirm.revoke}]])|;">
                     <button type="submit" class="btn-danger" th:text="#{codes.btn.revoke}">Rv</button>
                 </form>
@@ -192,7 +258,44 @@
             <dd id="codeDetailLifetime">—</dd>
             <dt th:text="#{codes.details.created}">创建时间</dt>
             <dd id="codeDetailCreated">—</dd>
+            <dt th:text="#{codes.details.uuid}">UUID</dt>
+            <dd id="codeDetailUuid">—</dd>
+            <dt th:text="#{codes.details.auth_pack}">Auth pack</dt>
+            <dd>
+                <textarea id="codeDetailAuthPack" readonly style="width:100%; min-height:5.5rem; font-family: ui-monospace, monospace; font-size:0.75rem;"></textarea>
+                <div style="margin-top:0.4rem;">
+                    <button type="button"
+                            class="btn btn-muted"
+                            data-copy-target="codeDetailAuthPack"
+                            data-copy-status="codeDetailCopyStatus"
+                            th:attr="data-copy-success=#{codes.copy.generated_success},data-copy-failure=#{codes.copy.failed}"
+                            th:text="#{codes.btn.copy_pack}">复制授权码</button>
+                    <span id="codeDetailCopyStatus" class="copy-status" aria-live="polite"></span>
+                </div>
+            </dd>
         </dl>
+        <div style="margin-top:1rem; border-top:1px solid #2d3a4f; padding-top:1rem;">
+            <h3 style="margin:0 0 0.75rem; font-size:0.95rem;" th:text="#{codes.extend.title}">Extend & add tokens</h3>
+            <form id="codeExtendForm" th:action="@{/manage/auth-codes/extend}" method="post" style="display:flex; flex-wrap:wrap; gap:0.75rem; align-items:flex-end;">
+                <input type="hidden" name="id" id="codeExtendId"/>
+                <div>
+                    <label for="addHours" th:text="#{codes.extend.hours}">Hours</label><br/>
+                    <input type="number" id="addHours" name="addHours" min="1" max="24" value="0" required/>
+                </div>
+                <div>
+                    <label for="addDays" th:text="#{codes.extend.days}">Days</label><br/>
+                    <input type="number" id="addDays" name="addDays" min="0" max="30" value="0" required/>
+                </div>
+                <div>
+                    <label for="addTokens" th:text="#{codes.extend.tokens}">Token quota</label><br/>
+                    <input type="number" id="addTokens" name="addTokens" min="0" value="0" required/>
+                </div>
+                <div style="flex:1; text-align:right;">
+                    <button type="submit" class="btn-primary" th:text="#{codes.extend.submit}">Apply</button>
+                </div>
+            </form>
+            <div style="font-size:0.75rem; color:#8b9bb4; margin-top:0.5rem;" th:text="#{codes.extend.hint}">Hint</div>
+        </div>
         <div class="modal-actions">
             <button type="button" class="btn btn-muted" id="codeDetailModalClose" th:text="#{codes.details.close}">关闭</button>
         </div>
@@ -202,11 +305,15 @@
 <script th:inline="javascript">
     window.manageConfig = {
         refreshMs: /*[[${autoRefreshMs}]]*/ 5000,
+        usagePage: /*[[${usagePage}]]*/ 0,
+        usageSize: /*[[${usageSize}]]*/ 4,
+        usageTotalPages: /*[[${usageTotalPages}]]*/ 1,
         texts: {
             online: /*[[#{codes.online}]]*/ 'Online',
             offline: /*[[#{codes.offline}]]*/ 'Offline',
             copyPack: /*[[#{codes.btn.copy_pack}]]*/ 'Copy auth pack',
             revoke: /*[[#{codes.btn.revoke}]]*/ 'Revoke',
+            enable: /*[[#{codes.btn.enable}]]*/ 'Enable',
             reset: /*[[#{codes.btn.reset}]]*/ 'Reset usage',
             confirmRevoke: /*[[#{codes.confirm.revoke}]]*/ 'Revoke this code?',
             confirmReset: /*[[#{codes.confirm.reset}]]*/ 'Reset consumed tokens?',
@@ -221,18 +328,48 @@
             detailsCreated: /*[[#{codes.details.created}]]*/ 'Created',
             detailsClose: /*[[#{codes.details.close}]]*/ 'Close',
             detailsBtn: /*[[#{codes.btn.details}]]*/ 'Details',
-            opsOfflineHint: /*[[#{codes.ops_console_offline_hint}]]*/ 'Offline'
+            opsOfflineHint: /*[[#{codes.ops_console_offline_hint}]]*/ 'Offline',
+            filterAll: /*[[#{codes.filter.all}]]*/ 'All',
+            filterActive: /*[[#{codes.filter.active}]]*/ 'Active only',
+            filterRevoked: /*[[#{codes.filter.revoked}]]*/ 'Revoked only',
+            usagePage: /*[[#{usage.page}]]*/ 'Page',
+            usageTotalPrefix: /*[[#{usage.total_prefix}]]*/ 'Total tokens used: '
         }
     };
 </script>
 <script>
     document.addEventListener('DOMContentLoaded', function () {
+        const acctWrap = document.getElementById('acctMenu');
+        const acctBtn = document.getElementById('acctBtn');
+        if (acctWrap && acctBtn) {
+            acctBtn.addEventListener('click', function (e) {
+                e.preventDefault();
+                acctWrap.classList.toggle('open');
+            });
+            document.addEventListener('click', function (e) {
+                if (!acctWrap.contains(e.target)) {
+                    acctWrap.classList.remove('open');
+                }
+            });
+        }
         const config = window.manageConfig || {};
         const texts = config.texts || {};
         const refreshMs = Number(config.refreshMs || 5000);
         const tableBody = document.getElementById('codesTableBody');
         const refreshState = document.getElementById('autoRefreshState');
+        const codeStatusFilter = document.getElementById('codeStatusFilter');
+        const codeUuidSearch = document.getElementById('codeUuidSearch');
+        const usageTableBody = document.getElementById('usageTableBody');
+        const usageTotalLabel = document.getElementById('usageTotalLabel');
+        const usagePageState = document.getElementById('usagePageState');
+        const usagePrevBtn = document.getElementById('usagePrevBtn');
+        const usageNextBtn = document.getElementById('usageNextBtn');
         let refreshInFlight = false;
+        let currentStatusFilter = 'all';
+        let currentUuidFilter = '';
+        let usagePage = Number(config.usagePage || 0);
+        const usageSize = Number(config.usageSize || 4);
+        let usageTotalPages = Math.max(1, Number(config.usageTotalPages || 1));
 
         function escapeHtml(value) {
             return String(value ?? '')
@@ -264,6 +401,76 @@
             return text ? escapeHtml(text) : '&mdash;';
         }
 
+        function applyTableFilter() {
+            if (!tableBody) {
+                return;
+            }
+            const mode = currentStatusFilter;
+            const uq = (currentUuidFilter || '').trim().toLowerCase();
+            for (const tr of tableBody.querySelectorAll('tr')) {
+                const st = (tr.getAttribute('data-status') || '').toUpperCase();
+                const uid = (tr.getAttribute('data-uuid') || '').toLowerCase();
+                let show = true;
+                if (mode === 'active') {
+                    show = st === 'ACTIVE';
+                } else if (mode === 'revoked') {
+                    show = st === 'REVOKED';
+                }
+                if (show && uq) {
+                    show = uid.includes(uq);
+                }
+                tr.style.display = show ? '' : 'none';
+            }
+        }
+
+        function renderUsageRows(rows) {
+            if (!usageTableBody) return;
+            if (!rows || rows.length === 0) {
+                usageTableBody.innerHTML = '';
+                return;
+            }
+            const start = usagePage * usageSize;
+            usageTableBody.innerHTML = rows.map(function (r, idx) {
+                return '<tr>' +
+                    '<td>' + (start + idx + 1) + '</td>' +
+                    '<td>' + safeText(r.provider) + '</td>' +
+                    '<td class="mono">' + safeText(r.model) + '</td>' +
+                    '<td>' + Number(r.tokens || 0) + '</td>' +
+                    '<td>' + Number(r.requests || 0) + '</td>' +
+                    '</tr>';
+            }).join('');
+        }
+
+        function refreshUsagePager() {
+            if (usagePageState) {
+                usagePageState.textContent = (texts.usagePage || 'Page') + ': ' + (usagePage + 1) + ' / ' + usageTotalPages;
+            }
+            if (usagePrevBtn) usagePrevBtn.disabled = usagePage <= 0;
+            if (usageNextBtn) usageNextBtn.disabled = usagePage >= (usageTotalPages - 1);
+        }
+
+        async function loadUsagePage(page) {
+            const p = Math.max(0, Number(page || 0));
+            try {
+                const res = await fetch('/manage/usage-models?page=' + p + '&size=' + usageSize, {
+                    method: 'GET',
+                    headers: { 'Accept': 'application/json' },
+                    credentials: 'same-origin'
+                });
+                if (!res.ok) return;
+                const data = await res.json();
+                usagePage = Number(data.page || 0);
+                usageTotalPages = Math.max(1, Number(data.totalPages || 1));
+                renderUsageRows(Array.isArray(data.rows) ? data.rows : []);
+                if (usageTotalLabel) {
+                    const prefix = texts.usageTotalPrefix || 'Total tokens used: ';
+                    usageTotalLabel.textContent = prefix + Number(data.totalTokens || 0);
+                }
+                refreshUsagePager();
+            } catch (_e) {
+            }
+        }
+
         function buildRowHtml(row) {
             const id = Number(row.id || 0);
             const code = row.code || '';
@@ -275,6 +482,10 @@
             const used = Number(row.usedTokens || 0);
             const total = Number(row.totalQuota || 0);
             const width = Math.max(0, Math.min(100, Number(row.usageWidth || 0)));
+            const lifetime = Number(row.lifetimeUsedTokens || 0);
+            const aiProvider = (row.lastAiProvider || '').trim();
+            const aiModel = (row.lastAiModel || '').trim();
+            const aiLine = aiProvider ? (aiModel ? (aiProvider + ' / ' + aiModel) : aiProvider) : '&mdash;';
             const heartbeat = row.lastHeartbeatText ? escapeHtml(row.lastHeartbeatText) : '&mdash;';
             const opsLabel = texts.opsConsole || 'Ops console';
             const opsOfflineTitle = texts.opsOfflineHint || '';
@@ -289,19 +500,9 @@
                 escapeHtml(opsLabel) + '</a>'
                 : '<span class="btn btn-primary btn-ops-disabled" title="' + escapeHtml(opsOfflineTitle) + '">' + escapeHtml(opsLabel) + '</span>';
 
-            return '<tr>' +
+            return '<tr data-status="' + escapeHtml(status) + '" data-uuid="' + escapeHtml(code) + '">' +
                 '<td>' + id + '</td>' +
-                '<td class="mono">' +
-                '<div class="copy-inline">' +
-                '<span>' + escapeHtml(code) + '</span>' +
-                '<button type="button" class="btn btn-muted" ' +
-                'data-copy-text="' + escapeHtml(authPack) + '" ' +
-                'data-copy-success="' + escapeHtml(texts.copySuccess || 'Copied') + '" ' +
-                'data-copy-failure="' + escapeHtml(texts.copyFailed || 'Copy failed') + '">' +
-                escapeHtml(texts.copyPack || 'Copy auth pack') +
-                '</button>' +
-                '</div>' +
-                '</td>' +
+                '<td class="mono"><span>' + escapeHtml(code) + '</span></td>' +
                 '<td class="' + statusClass(status) + '">' + escapeHtml(status) + '</td>' +
                 '<td class="' + onlineClass + '">' + escapeHtml(onlineText) + '</td>' +
                 '<td>' + safeText(row.lastComputerName) + '</td>' +
@@ -311,17 +512,23 @@
                 '<span>' + used + ' / ' + total + '</span>' +
                 '<div class="bar"><i style="width:' + width + '%"></i></div>' +
                 '</td>' +
+                '<td>' + lifetime + '</td>' +
+                '<td class="mono">' + (aiLine === '&mdash;' ? aiLine : escapeHtml(aiLine)) + '</td>' +
                 '<td class="mono">' + heartbeat + '</td>' +
                 '<td>' +
-                '<button type="button" class="btn btn-ghost btn-details" data-lifetime="' + escapeHtml(lifetimeVal) + '" data-created="' + escapeHtml(createdRaw) + '">' +
+                '<button type="button" class="btn btn-ghost btn-details" data-id="' + id + '" data-uuid="' + escapeHtml(code) + '" data-authpack="' + escapeHtml(authPack) + '" data-lifetime="' + escapeHtml(lifetimeVal) + '" data-created="' + escapeHtml(createdRaw) + '">' +
                 escapeHtml(detailsLabel) +
                 '</button>' +
                 '</td>' +
                 '<td>' + opsCell + '</td>' +
                 '<td>' +
-                '<form class="inline" action="/manage/auth-codes/' + id + '/revoke" method="post" data-confirm="' + escapeHtml(confirmRevoke) + '">' +
-                '<button type="submit" class="btn-danger">' + escapeHtml(texts.revoke || 'Revoke') + '</button>' +
-                '</form> ' +
+                (status === 'REVOKED'
+                    ? '<form class="inline" action="/manage/auth-codes/' + id + '/enable" method="post">' +
+                      '<button type="submit" class="btn-primary">' + escapeHtml(texts.enable || 'Enable') + '</button>' +
+                      '</form> '
+                    : '<form class="inline" action="/manage/auth-codes/' + id + '/revoke" method="post" data-confirm="' + escapeHtml(confirmRevoke) + '">' +
+                      '<button type="submit" class="btn-danger">' + escapeHtml(texts.revoke || 'Revoke') + '</button>' +
+                      '</form> ') +
                 '<form class="inline" action="/manage/auth-codes/' + id + '/reset-usage" method="post" data-confirm="' + escapeHtml(confirmReset) + '">' +
                 '<button type="submit" class="btn-muted">' + escapeHtml(texts.reset || 'Reset usage') + '</button>' +
                 '</form>' +
@@ -417,7 +624,8 @@
                 return;
             }
             refreshInFlight = true;
-            updateRefreshState(texts.refreshUpdating || 'Refreshing...');
+            const scroller = document.getElementById('codesScroller');
+            const prevScrollTop = scroller ? scroller.scrollTop : 0;
             try {
                 const response = await fetch('/manage/auth-codes/live', {
                     method: 'GET',
@@ -431,16 +639,51 @@
                 const data = await response.json();
                 const rows = Array.isArray(data.rows) ? data.rows : [];
                 tableBody.innerHTML = rows.map(buildRowHtml).join('');
-                const timeText = new Date().toLocaleTimeString();
-                updateRefreshState((texts.refreshUpdated || 'Updated') + ' ' + timeText);
+                applyTableFilter();
             } catch (error) {
-                updateRefreshState(texts.refreshFailed || 'Refresh failed');
             } finally {
                 refreshInFlight = false;
+                if (scroller) {
+                    scroller.scrollTop = prevScrollTop;
+                }
             }
         }
 
         window.setInterval(refreshLiveRows, refreshMs);
+
+        if (codeStatusFilter) {
+            currentStatusFilter = (codeStatusFilter.value || 'all').toLowerCase();
+            codeStatusFilter.addEventListener('change', function () {
+                currentStatusFilter = (codeStatusFilter.value || 'all').toLowerCase();
+                applyTableFilter();
+            });
+        }
+        if (codeUuidSearch) {
+            currentUuidFilter = codeUuidSearch.value || '';
+            codeUuidSearch.addEventListener('input', function () {
+                currentUuidFilter = codeUuidSearch.value || '';
+                applyTableFilter();
+            });
+        }
+        applyTableFilter();
+        refreshUsagePager();
+        if (usagePrevBtn) {
+            usagePrevBtn.addEventListener('click', function () {
+                if (usagePage > 0) {
+                    loadUsagePage(usagePage - 1);
+                }
+            });
+        }
+        if (usageNextBtn) {
+            usageNextBtn.addEventListener('click', function () {
+                if (usagePage < usageTotalPages - 1) {
+                    loadUsagePage(usagePage + 1);
+                }
+            });
+        }
+        window.setInterval(function () {
+            loadUsagePage(usagePage);
+        }, refreshMs);
 
         const detailModal = document.getElementById('codeDetailModal');
         const detailClose = document.getElementById('codeDetailModalClose');
@@ -460,6 +703,20 @@
                 if (cr) {
                     const raw = (detailBtn.getAttribute('data-created') || '').trim();
                     cr.textContent = raw || '—';
+                }
+                const du = document.getElementById('codeDetailUuid');
+                if (du) {
+                    const raw = (detailBtn.getAttribute('data-uuid') || '').trim();
+                    du.textContent = raw || '—';
+                }
+                const ap = document.getElementById('codeDetailAuthPack');
+                if (ap) {
+                    const raw = (detailBtn.getAttribute('data-authpack') || '').trim();
+                    ap.value = raw || '';
+                }
+                const exId = document.getElementById('codeExtendId');
+                if (exId) {
+                    exId.value = detailBtn.getAttribute('data-id') || '';
                 }
                 if (detailModal) {
                     detailModal.classList.add('open');

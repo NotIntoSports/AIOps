@@ -84,7 +84,8 @@ STRINGS: dict[str, dict[str, str]] = {
             "【运维约定】通过 SSH 执行安装/配置时：\n"
             "1) 每步结束后根据 exit_code 与输出判断上一步是否成功；若失败，分析原因并给出修复命令或重试。\n"
             "2) 任务阶段性完成后，在回复中简要说明已完成项与下一步计划。\n"
-            "3) 本客户端会将工具完整输出同步追加到「用户目录/.aiops/ops_log.md」，请在回复中给出可读的结论摘要。\n"
+            "3) 避免使用会因“无匹配”返回非 0 的过滤命令导致误判（如 grep）；优先 `docker ... --format` + `rg`，或在仅做探测时追加 `|| true`。\n"
+            "4) 本客户端会将工具完整输出同步追加到「用户目录/.aiops/ops_log.md」，请在回复中给出可读的结论摘要。\n"
         ),
         "cluster.title": "集群（MCP：list-servers / cluster-exec / test-servers 多机；绿灯=SSH 就绪）",
         "cluster.alias": "别名",
@@ -143,6 +144,12 @@ STRINGS: dict[str, dict[str, str]] = {
         "status.control_host.na": "控端: —",
         "status.cluster_ssh": "SSH 目标: {list}",
         "status.cluster.empty": "SSH 目标: （未配置）",
+        "status.license_id": "当前授权 UUID: {license_id}",
+        "status.license_id.na": "当前授权 UUID: —",
+        "status.copy_uuid": "复制UUID",
+        "status.switch_auth": "更换授权",
+        "status.switch_auth.done": "已切换到更换授权模式，请输入新的授权码后登录。",
+        "status.uuid_copied": "已复制当前授权 UUID。",
         "chat.status.idle": "对话：空闲",
         "chat.status.busy": "对话：进行中…",
         "chat.interrupt": "中断",
@@ -156,6 +163,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "sftp.cancel": "取消",
         "sftp.pick_local": "选择要上传的文件",
         "sftp.need_cluster": "请先在「集群」中添加主机并保存密码。",
+        "sftp.need_target": "请先在「集群」中添加主机并保存密码，或使用对话中的 ssh_execute 成功连接过一台主机（上传目标中会列出该主机）。",
+        "sftp.alias.chat": "对话 SSH",
         "chat.attach.title": "选择图片文件",
         "chat.attach.filter.images": "图片",
         "chat.attach.filter.all": "所有文件",
@@ -212,7 +221,8 @@ STRINGS: dict[str, dict[str, str]] = {
             "[Ops discipline] After remote SSH install/config steps:\n"
             "1) Use exit_code and output to verify each step; if it failed, diagnose and propose fixes or retries.\n"
             "2) When a phase completes, summarize what was done and what is next.\n"
-            "3) This client appends full tool output to ~/.aiops/ops_log.md — keep your reply concise with a readable summary.\n"
+            "3) Avoid filters that return non-zero on 'no match' and cause false failures (e.g., grep); prefer `docker ... --format` + `rg`, or add `|| true` for probe-only checks.\n"
+            "4) This client appends full tool output to ~/.aiops/ops_log.md — keep your reply concise with a readable summary.\n"
         ),
         "cluster.title": "Cluster (MCP: list-servers / cluster-exec / test-servers; green=SSH ready)",
         "cluster.alias": "Alias",
@@ -271,6 +281,12 @@ STRINGS: dict[str, dict[str, str]] = {
         "status.control_host.na": "Control server: —",
         "status.cluster_ssh": "SSH targets: {list}",
         "status.cluster.empty": "SSH targets: (none)",
+        "status.license_id": "Current license UUID: {license_id}",
+        "status.license_id.na": "Current license UUID: —",
+        "status.copy_uuid": "Copy UUID",
+        "status.switch_auth": "Switch auth",
+        "status.switch_auth.done": "Switched to auth change mode. Enter a new auth pack and log in.",
+        "status.uuid_copied": "Current license UUID copied.",
         "chat.status.idle": "Chat: idle",
         "chat.status.busy": "Chat: in progress…",
         "chat.interrupt": "Interrupt",
@@ -284,6 +300,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "sftp.cancel": "Cancel",
         "sftp.pick_local": "Choose file to upload",
         "sftp.need_cluster": "Add at least one cluster host (and password) first.",
+        "sftp.need_target": "Add a cluster host with password, or run ssh_execute in chat once so that host appears as an upload target.",
+        "sftp.alias.chat": "Chat SSH",
         "chat.attach.title": "Choose image files",
         "chat.attach.filter.images": "Images",
         "chat.attach.filter.all": "All files",

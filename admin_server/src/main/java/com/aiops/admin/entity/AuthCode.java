@@ -52,6 +52,14 @@ public class AuthCode {
     @Column(length = 64)
     private String lastIp;
 
+    @Column(length = 128)
+    private String lastAiProvider;
+
+    @Column(length = 128)
+    private String lastAiModel;
+
+    private Instant lastAiUsedAt;
+
     private Instant lastHeartbeat;
 
     @Column(nullable = false)

@@ -21,6 +21,10 @@ dist/*.egg
 # PyInstaller 中间产物（可重现）
 client_exe/build/
 
+# 打包产物（规则：不提交 exe）
+*.exe
+client_exe/dist/
+
 # IDE（可选个人配置）
 .idea/
 

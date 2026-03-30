@@ -8,6 +8,18 @@
         body { font-family: system-ui, sans-serif; background: #0f1419; color: #e7ecf3; margin: 0; padding: 1.25rem; }
         a { color: #58a6ff; }
         header { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: 1.25rem; }
+        .spacer { flex: 1; }
+        .acct { position: relative; margin-left: auto; }
+        .acct-btn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid #3a4354; background: #4f342f; color: #fff; font-weight: 700; cursor: pointer; }
+        .acct-menu {
+            display: none; position: absolute; right: 0; top: 40px; min-width: 210px; z-index: 30;
+            background: #161b22; border: 1px solid #2d3a4f; border-radius: 10px; padding: 0.55rem;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.38);
+        }
+        .acct.open .acct-menu { display: block; }
+        .acct-user { font-size: 0.8rem; color: #8b9bb4; margin: 0.1rem 0 0.45rem; word-break: break-all; }
+        .acct-menu a { display: block; text-decoration: none; padding: 0.42rem 0.5rem; border-radius: 6px; color: #e7ecf3; font-size: 0.83rem; }
+        .acct-menu a:hover { background: #21262d; }
         h1 { font-size: 1.25rem; margin: 0; }
         .lang { font-size: 0.75rem; color: #8b9bb4; }
         .lang a { margin-right: 0.5rem; }
@@ -36,11 +48,19 @@
         <a th:href="@{/manage/providers(lang='zh_CN')}" th:text="#{common.lang.zh}">中文</a>
         <a th:href="@{/manage/providers(lang='en')}" th:text="#{common.lang.en}">EN</a>
     </div>
+    <div class="spacer"></div>
     <nav>
         <a href="/manage" th:text="#{nav.codes}">Codes</a>
-        <span> · </span>
-        <a href="/manage/logout" th:text="#{nav.logout}">Out</a>
     </nav>
+    <div class="acct" id="acctMenu">
+        <button type="button" class="acct-btn" id="acctBtn"
+                th:text="${#strings.isEmpty(manageUser) ? 'A' : #strings.toUpperCase(#strings.substring(manageUser,0,1))}">A</button>
+        <div class="acct-menu">
+            <div class="acct-user" th:text="${#strings.isEmpty(manageUser) ? 'admin' : manageUser}">admin</div>
+            <a href="/manage#usageStatsCard" th:text="#{nav.usage_stats}">Usage stats</a>
+            <a href="/manage/logout" th:text="#{nav.logout}">Log out</a>
+        </div>
+    </div>
 </header>
 
 <div class="card">
@@ -149,5 +169,21 @@
         </tbody>
     </table>
 </div>
+<script>
+    (function () {
+        const acctWrap = document.getElementById('acctMenu');
+        const acctBtn = document.getElementById('acctBtn');
+        if (!acctWrap || !acctBtn) return;
+        acctBtn.addEventListener('click', function (e) {
+            e.preventDefault();
+            acctWrap.classList.toggle('open');
+        });
+        document.addEventListener('click', function (e) {
+            if (!acctWrap.contains(e.target)) {
+                acctWrap.classList.remove('open');
+            }
+        });
+    })();
+</script>
 </body>
 </html>

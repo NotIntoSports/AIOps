@@ -58,7 +58,7 @@ public class ClientApiController {
                 .promptTokens(0).completionTokens(0).totalTokens(0).build();
         int total = Math.max(usage.getTotalTokens(), usage.getPromptTokens() + usage.getCompletionTokens());
         if (total > 0) {
-            authCodeService.recordUsage(req.getLicenseId(), total);
+            authCodeService.recordUsage(req.getLicenseId(), total, relay.providerName(), relay.providerModel());
         }
         return ResponseEntity.ok(
                 ChatResponse.builder()
@@ -96,7 +96,7 @@ public class ClientApiController {
                 .promptTokens(0).completionTokens(0).totalTokens(0).build();
         int total = Math.max(usage.getTotalTokens(), usage.getPromptTokens() + usage.getCompletionTokens());
         if (total > 0) {
-            authCodeService.recordUsage(req.getLicenseId(), total);
+            authCodeService.recordUsage(req.getLicenseId(), total, relay.providerName(), relay.providerModel());
         }
         return ResponseEntity.ok(
                 VisionResponse.builder()

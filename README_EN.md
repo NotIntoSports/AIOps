@@ -61,11 +61,11 @@ export ADMIN_PASS=your-console-password
 mvn spring-boot:run
 ```
 
-Open **http://localhost:8080**; SQLite file **`aiops.db`** is created in the process working directory.
+Open **http://localhost:3002**; SQLite file **`aiops.db`** is created in the process working directory.
 
 ### 2. Configure AI providers (keys stay in the DB)
 
-1. Open **`http://localhost:8080/manage/login`** (use **`?lang=en`** or **`?lang=zh_CN`**).
+1. Open **`http://localhost:3002/manage/login`** (use **`?lang=en`** or **`?lang=zh_CN`**).
 2. Sign in with **`ADMIN_USER`** / **`ADMIN_PASS`**.
 3. Add at least one provider: **Base URL**, **API Key**, **model ID**, enable + sort order for failover.
 
@@ -73,9 +73,10 @@ Open **http://localhost:8080**; SQLite file **`aiops.db`** is created in the pro
 
 1. Generate an auth code on the manage page and copy the Base64 pack.
 2. Run the Python app, paste the pack, and complete preflight + login.
-3. After login, **server assets** for that license are **fetched from the server** and merged into the cluster list; adding/removing rows **syncs metadata** to **`/api/assets`** (passwords stay local). The **auth pack row is hidden** after login; a **status bar** shows this PC IP and cluster SSH summary (no control-plane URL advertised).
+3. After login, **server assets** for that license are **fetched from the server** and merged into the cluster list; adding/removing rows **syncs metadata** to **`/api/assets`** (passwords stay local). The **auth pack row is hidden** after login; a **status bar** shows this PC IP, current **License UUID** (one-click copy), and cluster SSH summary (no control-plane URL advertised).
+4. The client now remembers the last successful auth pack locally and auto-signs in after restart; use **Switch auth** to clear it and manually enter a new one.
 4. Cluster rows: **checkbox**, **TCP/SSH probe**, **green/red** lamp; chat batch execution uses **enabled + online** hosts only.
-5. **Manage console**: license list auto-refreshes; **Details** shows **lifetime token consumption** (not cleared by “reset usage”) and **created time**; **Ops console** requires **online** status.
+5. **Manage console**: license list auto-refreshes with status filter (**All / Active only / Revoked only**) plus **UUID keyword search**, and preserves filters after refresh; **Details** shows **lifetime token consumption**, **created time**, **UUID**; a new **Model usage** card shows only used models, paginated and sorted by tokens descending (default top 4), plus total tokens used. The selected validity hours in “Generate auth code” also becomes the next default value. **Ops console** requires **online** status.
 
 ### 4. Dual-control console
 

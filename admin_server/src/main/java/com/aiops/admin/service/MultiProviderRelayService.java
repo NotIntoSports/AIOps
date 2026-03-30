@@ -37,7 +37,7 @@ public class MultiProviderRelayService {
         for (AiProvider p : providers) {
             RelayResult r = chatOnce(p, messages, modelOverride);
             if (r.ok()) {
-                return r;
+                return r.withProvider(p.getName(), modelOverride != null && !modelOverride.isBlank() ? modelOverride : p.getModel());
             }
             last = r.errorMessage();
             log.warn("Provider {} ({}) failed: {}", p.getId(), p.getName(), last);
@@ -54,7 +54,7 @@ public class MultiProviderRelayService {
         for (AiProvider p : providers) {
             RelayResult r = visionOnce(p, imageBase64, userPrompt, modelOverride);
             if (r.ok()) {
-                return r;
+                return r.withProvider(p.getName(), modelOverride != null && !modelOverride.isBlank() ? modelOverride : p.getModel());
             }
             last = r.errorMessage();
             log.warn("Provider {} ({}) vision failed: {}", p.getId(), p.getName(), last);
@@ -80,6 +80,9 @@ public class MultiProviderRelayService {
                 "You are an enterprise IT / AIOps assistant. Prefer safe, read-only diagnostics first. "
                         + "When the user needs remote execution, call ssh_execute for a single host, "
                         + "or exec_ssh_batch to run the same command on all enabled-and-online hosts in the client cluster list (no confirmation). "
+                        + "When the user asks to upload a local file from client disk to a server, call upload_local_file directly. "
+                        + "Avoid probe commands that falsely fail on no-match exit codes (like plain grep); "
+                        + "prefer structured output (e.g., docker --format) with rg, or use '|| true' for probe-only checks. "
                         + "Use web_verify to open a URL with headless Chromium and return a PNG screenshot (base64) for visual proof of deployment. "
                         + "Use lan_ops_auto_pipeline on the desktop client to run exec_ssh_batch on enabled-online cluster hosts and then web_verify in one step (no confirmations). "
                         + "Always read stderr lines in the tool output; they often explain failures "
@@ -182,7 +185,7 @@ public class MultiProviderRelayService {
             }
         }
         UsageDto usage = parseUsage(root.path("usage"));
-        return new RelayResult(true, null, content, toolCalls, usage);
+        return new RelayResult(true, null, content, toolCalls, usage, null, null);
     }
 
     private UsageDto parseUsage(JsonNode u) {
@@ -200,6 +203,7 @@ public class MultiProviderRelayService {
         ArrayNode tools = mapper.createArrayNode();
         addSshExecuteTool(tools);
         addExecSshBatchTool(tools);
+        addUploadLocalFileTool(tools);
         addWebVerifyTool(tools);
         addLanOpsAutoPipelineTool(tools);
         addRuntimeExecTool(tools);
@@ -244,6 +248,31 @@ public class MultiProviderRelayService {
         params.set("properties", props);
         ArrayNode req = mapper.createArrayNode();
         req.add("command");
+        params.set("required", req);
+        fn.set("parameters", params);
+    }
+
+    private void addUploadLocalFileTool(ArrayNode tools) {
+        ObjectNode tool = tools.addObject();
+        tool.put("type", "function");
+        ObjectNode fn = tool.putObject("function");
+        fn.put("name", "upload_local_file");
+        fn.put("description", "Upload a local file from the desktop client to a target server via SFTP. "
+                + "Prefer target_host + target_user + target_port; if omitted, client may auto-resolve from cluster context.");
+        ObjectNode params = mapper.createObjectNode();
+        params.put("type", "object");
+        ObjectNode props = mapper.createObjectNode();
+        props.set("local_path", mapper.valueToTree(Map.of("type", "string", "description", "Absolute local file path on client machine")));
+        props.set("remote_path", mapper.valueToTree(Map.of("type", "string", "description", "Target path on remote server, e.g. /tmp/file.zip")));
+        props.set("target_host", mapper.valueToTree(Map.of("type", "string", "description", "Target server host/IP")));
+        props.set("target_port", mapper.valueToTree(Map.of("type", "integer", "description", "Target SSH port", "default", 22)));
+        props.set("target_user", mapper.valueToTree(Map.of("type", "string", "description", "Target SSH username")));
+        props.set("target_alias", mapper.valueToTree(Map.of("type", "string", "description", "Optional cluster alias to resolve target")));
+        props.set("password", mapper.valueToTree(Map.of("type", "string", "description", "Optional password fallback if not in client vault")));
+        params.set("properties", props);
+        ArrayNode req = mapper.createArrayNode();
+        req.add("local_path");
+        req.add("remote_path");
         params.set("required", req);
         fn.set("parameters", params);
     }
@@ -323,10 +352,16 @@ public class MultiProviderRelayService {
             String errorMessage,
             String content,
             List<ToolCallDto> toolCalls,
-            UsageDto usage
+            UsageDto usage,
+            String providerName,
+            String providerModel
     ) {
         static RelayResult error(String msg) {
-            return new RelayResult(false, msg, "", List.of(), null);
+            return new RelayResult(false, msg, "", List.of(), null, null, null);
+        }
+
+        RelayResult withProvider(String name, String model) {
+            return new RelayResult(ok, errorMessage, content, toolCalls, usage, name, model);
         }
     }
 }

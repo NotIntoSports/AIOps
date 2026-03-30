@@ -136,6 +136,10 @@
 - 当前：SQLite **`AuthCode` / `AiProvider` / `ServerAsset`**、Base64 授权包、多厂商 Failover、Thymeleaf、`/api/sys` 流式下发、**`runtime_env`** 预检。
 - 客户端：**`/api/assets`** 与授权码绑定同步集群元数据；**`/v1/chat`** 注入集群 system 摘要；**MCP SSE** 与本机工具链；**JDK 17** 编译 Spring Boot 3（**`JAVA_HOME` 须 JDK 17+**）。
 - 管理端体验：授权码列表新增**一键复制授权码**与**5 秒自动刷新设备状态**（接口：`/manage/auth-codes/live`）；**控制台仅在线可进**、**详情/累计消耗**、**`lifetime_used_tokens`** 与 SQLite 迁移注意。
+- 管理端体验（补充）：服务端端口默认改为 **3002**；授权码列表新增状态筛选（全部/仅启用中/仅作废）且自动刷新后保持筛选；详情弹窗新增 UUID + 授权码文本与复制按钮；`REVOKED` 行动作改为 **启用**；新增延长有效期（小时或天，单次最多 30 天）与追加 Token 额度入口（`/manage/auth-codes/extend`）。
+- 管理端用量统计：新增 **`model_usage_stats`** 聚合表（按 provider+model 统计 `totalTokens/requestCount/lastUsedAt`），`AuthCodeService.recordUsage(...)` 在记录授权码消耗时同步聚合；新增接口 **`GET /manage/usage-models?page&size`**（仅 `totalTokens>0`，按 tokens 降序）；管理页新增“模型消耗统计”卡片，默认每页 4 条并显示总 tokens。
+- 管理端筛选与默认值：授权码列表新增 **UUID 关键字搜索**（与状态筛选叠加）；`/manage/auth-codes/generate` 将本次 `validityHours` 回写为新的默认时长，后续生成沿用（无需每次重填）。
+- 客户端授权体验：连接栏新增当前授权 UUID 展示与一键复制，新增“更换授权”按钮；客户端本地持久化最近成功授权码（`.aiops/last_auth_pack.txt`），重启后自动带入并自动登录，仅在手动“更换授权”时清除。
 - 客户端：左栏 **SSH 实时 / 截图** Notebook；**SSH 流式**；**`ops_log.md`**；**登录后隐藏授权行**、**连接信息条**（本机 IP + 集群摘要，**不展示控端 URL**）、**对话中断/回车发送/附图拖拽与选择**、**PTY 键盘输入回传**、**SFTP 传送文件**；MCP **绑定 0.0.0.0**、展示 **本机局域网 IP**。
 - 管理端 i18n：显式 **`ReloadableResourceBundleMessageSource`** + **`messages.properties`** 回退，UTF-8 全链路。
 - 嵌入基址：未配置 **`AIOPS_PUBLIC_BASE_URL`** 时按 **本机局域网 IPv4 + 端口** 自动生成（**`PublicBaseUrlService`** / **`LocalIpv4Address`**）。

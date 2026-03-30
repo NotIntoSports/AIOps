@@ -43,6 +43,7 @@ except ImportError:
     paramiko = None  # type: ignore
 
 CLIENT_VERSION = "2.2"
+SESSION_STATE_VERSION = 1
 
 # 对话工具链中正在执行的 SSH，用于「中断」时强制 close 以跳出 sudo 等阻塞
 _ACTIVE_SSH_CLIENT: Any = None
@@ -773,6 +774,7 @@ class AiOpsClientApp:
         self._chat_busy = threading.Lock()
         self._chat_abort = threading.Event()
         self._chat_ui_busy = False
+        self._auto_login_started = False
         self._runtime_manifest: dict[str, Any] | None = None
         self._pf_win: Any = None
         self._pf_log: Any = None
@@ -867,6 +869,7 @@ class AiOpsClientApp:
 
         chat_row = ttk.Frame(main)
         chat_row.pack(fill=tk.X, pady=6)
+        self._chat_row = chat_row
         self.chat_var = tk.StringVar()
         self.chat_entry = ttk.Entry(chat_row, textvariable=self.chat_var)
         self.chat_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
@@ -887,12 +890,18 @@ class AiOpsClientApp:
         self._lbl_user_ip.pack(side=tk.LEFT, padx=(0, 12))
         self._lbl_cluster_summary = ttk.Label(conn_r1, foreground="#333", wraplength=520)
         self._lbl_cluster_summary.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._lbl_license_uuid = ttk.Label(conn_r1, foreground="#333")
+        self._lbl_license_uuid.pack(side=tk.LEFT, padx=(8, 8))
+        self._btn_copy_license_uuid = ttk.Button(conn_r1, command=self._on_copy_license_uuid, width=10)
+        self._btn_copy_license_uuid.pack(side=tk.LEFT)
         conn_r2 = ttk.Frame(self._frame_conn)
         conn_r2.pack(fill=tk.X, pady=(4, 0))
         self._lbl_chat_progress = ttk.Label(conn_r2, foreground="#666")
         self._lbl_chat_progress.pack(side=tk.LEFT, padx=(0, 8))
         self._btn_chat_interrupt = ttk.Button(conn_r2, command=self._on_interrupt_chat, state="disabled")
         self._btn_chat_interrupt.pack(side=tk.LEFT)
+        self._btn_switch_auth = ttk.Button(conn_r2, command=self._on_switch_auth, width=10)
+        self._btn_switch_auth.pack(side=tk.RIGHT)
 
         self.cluster_alias_var = tk.StringVar(value="node")
         self.cluster_host_var = tk.StringVar(value="")
@@ -900,6 +909,8 @@ class AiOpsClientApp:
         self.cluster_user_var = tk.StringVar(value="root")
         self.cluster_pass_var = tk.StringVar(value="")
         self._cluster_rows: list[dict[str, Any]] = []
+        # 对话里 ssh_execute 最近一次参数，用于 SFTP 在未加入集群时仍可选该主机
+        self._last_ssh_tool_target: dict[str, Any] | None = None
         self._mcp_cluster_selection_cache: list[dict[str, Any]] = []
         self._cluster_row_id_seq = 0
 
@@ -975,6 +986,214 @@ class AiOpsClientApp:
         self._start_mcp_sse_server()
         self._setup_file_drop()
         self._set_chat_busy_ui(False)
+        self._bootstrap_saved_auth_pack()
+
+    @staticmethod
+    def _saved_auth_pack_path() -> Any:
+        return lv.aiops_dir() / "last_auth_pack.txt"
+
+    def _load_saved_auth_pack(self) -> str:
+        p = self._saved_auth_pack_path()
+        try:
+            return p.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    def _save_saved_auth_pack(self, packed: str) -> None:
+        p = self._saved_auth_pack_path()
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text((packed or "").strip() + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    def _clear_saved_auth_pack(self) -> None:
+        p = self._saved_auth_pack_path()
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _bootstrap_saved_auth_pack(self) -> None:
+        packed = self._load_saved_auth_pack()
+        if not packed:
+            return
+        self.auth_pack_var.set(packed)
+        if not self._auto_login_started:
+            self._auto_login_started = True
+            self.root.after(220, self._on_login)
+
+    def _session_state_dir(self) -> Any:
+        d = lv.aiops_dir() / "sessions"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    @staticmethod
+    def _safe_license_key(license_id: str) -> str:
+        s = (license_id or "").strip()
+        if not s:
+            return ""
+        out = []
+        for ch in s:
+            if ch.isalnum() or ch in ("-", "_"):
+                out.append(ch)
+            else:
+                out.append("_")
+        return "".join(out)[:96]
+
+    def _session_state_path(self, license_id: str) -> Any:
+        key = self._safe_license_key(license_id)
+        if not key:
+            return None
+        return self._session_state_dir() / f"state_{key}.json"
+
+    def _trim_chat_messages_for_save(self, limit: int = 80) -> list[dict[str, Any]]:
+        src = self.chat_messages[-max(1, limit) :]
+        out: list[dict[str, Any]] = []
+        for m in src:
+            if not isinstance(m, dict):
+                continue
+            role = str(m.get("role", "")).strip()
+            if role not in ("system", "user", "assistant", "tool"):
+                continue
+            nm: dict[str, Any] = {"role": role}
+            content = m.get("content")
+            if isinstance(content, str):
+                nm["content"] = content[:12000]
+            elif isinstance(content, list):
+                parts: list[dict[str, str]] = []
+                for p in content:
+                    if not isinstance(p, dict):
+                        continue
+                    t = str(p.get("type", "")).strip()
+                    if t == "text":
+                        parts.append({"type": "text", "text": str(p.get("text", ""))[:6000]})
+                    elif t == "image_url":
+                        parts.append({"type": "text", "text": "[image omitted]"})
+                nm["content"] = parts
+            else:
+                nm["content"] = str(content)[:12000]
+            if "tool_call_id" in m:
+                nm["tool_call_id"] = str(m.get("tool_call_id", ""))
+            if "tool_calls" in m and isinstance(m.get("tool_calls"), list):
+                nm["tool_calls"] = m.get("tool_calls")
+            out.append(nm)
+        return out
+
+    def _cluster_rows_for_save(self) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for r in self._cluster_rows:
+            host = str(r.get("host", "")).strip()
+            user = str(r.get("username", "")).strip()
+            if not host or not user:
+                continue
+            try:
+                enabled = bool(r.get("enabled_var").get())
+            except Exception:
+                enabled = True
+            rows.append(
+                {
+                    "alias": str(r.get("alias", "node")).strip() or "node",
+                    "host": host,
+                    "port": int(r.get("port", 22) or 22),
+                    "username": user,
+                    "enabled": enabled,
+                }
+            )
+        return rows
+
+    def _persist_session_state(self, license_id: str | None = None) -> None:
+        lid = (license_id or self._session_license_id or "").strip()
+        if not lid:
+            return
+        p = self._session_state_path(lid)
+        if p is None:
+            return
+        try:
+            log_text = self.log.get("1.0", "end-1c")
+        except Exception:
+            log_text = ""
+        payload = {
+            "version": SESSION_STATE_VERSION,
+            "savedAt": int(time.time()),
+            "licenseId": lid,
+            "clusterRows": self._cluster_rows_for_save(),
+            "chatMessages": self._trim_chat_messages_for_save(),
+            "logText": log_text[-200000:],
+        }
+        try:
+            p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _clear_cluster_rows_ui(self) -> None:
+        for r in list(self._cluster_rows):
+            fr = r.get("frame")
+            if fr is not None:
+                try:
+                    fr.destroy()
+                except Exception:
+                    pass
+        self._cluster_rows.clear()
+
+    def _restore_session_state(self, license_id: str) -> None:
+        p = self._session_state_path(license_id)
+        if p is None or not p.exists():
+            self.chat_messages = []
+            return
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        rows = data.get("clusterRows")
+        if isinstance(rows, list):
+            self._clear_cluster_rows_ui()
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                host = str(item.get("host", "")).strip()
+                if not host:
+                    continue
+                try:
+                    port = int(item.get("port", 22) or 22)
+                except (TypeError, ValueError):
+                    port = 22
+                user = str(item.get("username", "")).strip() or "root"
+                alias = str(item.get("alias", "node")).strip() or "node"
+                enabled = bool(item.get("enabled", True))
+                self._cluster_row_id_seq += 1
+                row: dict[str, Any] = {
+                    "_rid": self._cluster_row_id_seq,
+                    "alias": alias,
+                    "host": host,
+                    "port": port,
+                    "username": user,
+                    "password": "",
+                    "enabled_var": self._tk.BooleanVar(value=enabled),
+                    "online": False,
+                    "_server_asset_id": None,
+                }
+                row["enabled_var"].trace_add("write", lambda *_a: self._on_cluster_row_toggle())
+                self._cluster_rows.append(row)
+                self._append_cluster_row_ui(row)
+                self._schedule_cluster_probe(row)
+        msgs = data.get("chatMessages")
+        if isinstance(msgs, list):
+            self.chat_messages = [m for m in msgs if isinstance(m, dict)]
+        else:
+            self.chat_messages = []
+        log_text = data.get("logText")
+        if isinstance(log_text, str):
+            try:
+                self.log.delete("1.0", self._tk.END)
+                self.log.insert(self._tk.END, log_text)
+                self.log.see(self._tk.END)
+            except Exception:
+                pass
+        self._refresh_cluster_mcp_cache()
+        self._refresh_cluster_summary_line()
 
     def _refresh_mcp_panel(self) -> None:
         if not getattr(self, "_mcp_url_entry", None):
@@ -1002,6 +1221,40 @@ class AiOpsClientApp:
         except Exception:
             pass
 
+    def _on_copy_license_uuid(self) -> None:
+        lid = (self._session_license_id or "").strip()
+        if not lid:
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(lid)
+            self.root.update()
+            self._append_log(self._tr("status.uuid_copied"), False)
+        except Exception:
+            pass
+
+    def _on_switch_auth(self) -> None:
+        self._persist_session_state()
+        self._stop_ops_ws()
+        self._stop_hb.set()
+        self._chat_abort.set()
+        self.logged_in = False
+        self._session_base = ""
+        self._session_license_id = ""
+        self._token_balance = 0
+        self.auth_pack_var.set("")
+        self._clear_saved_auth_pack()
+        self.url_hint.configure(text=self._tr("auth.hint"))
+        self._set_auth_visible(True)
+        self._refresh_token_label()
+        self._refresh_connection_info()
+        self._set_chat_busy_ui(False)
+        try:
+            self._auth_entry.focus_set()
+        except Exception:
+            pass
+        self._append_log(self._tr("status.switch_auth.done"), False)
+
     def _set_auth_visible(self, visible: bool) -> None:
         if not getattr(self, "_frame_auth", None):
             return
@@ -1016,6 +1269,15 @@ class AiOpsClientApp:
         ip = get_local_ip()
         self._lbl_user_ip.configure(text=self._tr("status.client_ip", ip=ip))
         self._refresh_cluster_summary_line()
+        lid = (self._session_license_id or "").strip()
+        if lid:
+            self._lbl_license_uuid.configure(text=self._tr("status.license_id", license_id=lid))
+            self._btn_copy_license_uuid.configure(state="normal")
+            self._btn_switch_auth.configure(state="normal")
+        else:
+            self._lbl_license_uuid.configure(text=self._tr("status.license_id.na"))
+            self._btn_copy_license_uuid.configure(state="disabled")
+            self._btn_switch_auth.configure(state="disabled")
 
     def _cluster_summary_text(self) -> str:
         parts: list[str] = []
@@ -1036,12 +1298,76 @@ class AiOpsClientApp:
             return
         self._lbl_cluster_summary.configure(text=self._cluster_summary_text())
 
+    def _sftp_target_rows(self) -> list[dict[str, Any]]:
+        """SFTP 目标：集群行 + 对话中最近一次 ssh_execute（去重 host+port+user）。"""
+        rows: list[dict[str, Any]] = []
+        seen: set[tuple[str, int, str]] = set()
+        for r in self._cluster_rows:
+            h = str(r.get("host", "")).strip()
+            p = int(r.get("port", 22) or 22)
+            u = str(r.get("username", "")).strip()
+            if not h or not u:
+                continue
+            key = (h, p, u)
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(r)
+        chat = getattr(self, "_last_ssh_tool_target", None)
+        if isinstance(chat, dict):
+            h = str(chat.get("host", "")).strip()
+            p = int(chat.get("port", 22) or 22)
+            u = str(chat.get("username", "")).strip()
+            if h and u:
+                key = (h, p, u)
+                if key not in seen:
+                    seen.add(key)
+                    rows.append(
+                        {
+                            "alias": self._tr("sftp.alias.chat"),
+                            "host": h,
+                            "port": p,
+                            "username": u,
+                            "password": str(chat.get("password", "") or ""),
+                        }
+                    )
+        return rows
+
+    def _resolve_sftp_target_for_tool(self, args: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        """按 host/user/port 或 alias 解析上传目标；用于 upload_local_file 工具。"""
+        rows = self._sftp_target_rows()
+        if not rows:
+            return None, "[upload_local_file] 没有可用上传目标：请先在集群添加主机并保存密码，或先执行一次 ssh_execute。"
+        alias = str(args.get("target_alias", "")).strip().lower()
+        host = str(args.get("target_host", args.get("host", ""))).strip()
+        user = str(args.get("target_user", args.get("username", ""))).strip()
+        port = int(args.get("target_port", args.get("port", 22)) or 22)
+        if alias:
+            for r in rows:
+                a = str(r.get("alias", "")).strip().lower()
+                h = str(r.get("host", "")).strip().lower()
+                if alias == a or alias == h:
+                    return r, None
+        if host and user:
+            for r in rows:
+                if str(r.get("host", "")).strip() == host and str(r.get("username", "")).strip() == user and int(r.get("port", 22) or 22) == port:
+                    return r, None
+        if host:
+            cands = [r for r in rows if str(r.get("host", "")).strip() == host]
+            if len(cands) == 1:
+                return cands[0], None
+            if len(cands) > 1:
+                return None, "[upload_local_file] 目标主机存在多个用户，请补充 target_user。"
+        if len(rows) == 1:
+            return rows[0], None
+        return None, "[upload_local_file] 无法确定目标主机，请提供 target_host（及必要时 target_user/target_port）。"
+
     def _on_sftp_transfer(self) -> None:
         if not self.logged_in:
             self._append_log(self._tr("msg.need_login"), True)
             return
-        if not self._cluster_rows:
-            self._append_log(self._tr("sftp.need_cluster"), True)
+        if not self._sftp_target_rows():
+            self._append_log(self._tr("sftp.need_target"), True)
             return
         from tkinter import filedialog
 
@@ -1050,8 +1376,23 @@ class AiOpsClientApp:
             return
         self._open_sftp_dialog(local)
 
+    def _maybe_sftp_from_drop(self, local_path: str) -> None:
+        if not local_path or not os.path.isfile(local_path):
+            return
+        if not self.logged_in:
+            self._append_log(self._tr("msg.need_login"), True)
+            return
+        if not self._sftp_target_rows():
+            self._append_log(self._tr("sftp.need_target"), True)
+            return
+        self._open_sftp_dialog(local_path)
+
     def _open_sftp_dialog(self, local_path: str) -> None:
         """选择集群主机与远端路径后 SFTP 上传。"""
+        rows = self._sftp_target_rows()
+        if not rows:
+            self._append_log(self._tr("sftp.need_target"), True)
+            return
         tk = self._tk
         win = tk.Toplevel(self.root)
         win.title(self._tr("sftp.title"))
@@ -1061,7 +1402,9 @@ class AiOpsClientApp:
         fr.pack(fill=tk.BOTH, expand=True)
         base_name = os.path.basename(local_path) or "upload.bin"
         remote_var = tk.StringVar(value="/tmp/" + base_name)
-        labels = [f'{r.get("alias")} @ {r.get("host")}:{r.get("port")}' for r in self._cluster_rows]
+        labels = [
+            f'{r.get("alias") or r.get("host")} @ {r.get("host")}:{r.get("port")}' for r in rows
+        ]
         ttk.Label(fr, text=self._tr("sftp.local")).pack(anchor=tk.W)
         ttk.Label(fr, text=local_path, wraplength=420).pack(anchor=tk.W)
         ttk.Label(fr, text=self._tr("sftp.target")).pack(anchor=tk.W, pady=(8, 0))
@@ -1073,9 +1416,9 @@ class AiOpsClientApp:
 
         def do_put() -> None:
             idx = combo.current()
-            if idx < 0 or idx >= len(self._cluster_rows):
+            if idx < 0 or idx >= len(rows):
                 return
-            row = self._cluster_rows[idx]
+            row = rows[idx]
             host = str(row.get("host", ""))
             port = int(row.get("port", 22) or 22)
             user = str(row.get("username", ""))
@@ -1203,7 +1546,7 @@ class AiOpsClientApp:
         except ImportError:
             return
 
-        def on_drop(files: Any) -> None:
+        def _normalize_drop_paths(files: Any) -> list[str]:
             paths: list[str] = []
             for f in files or ():
                 if isinstance(f, bytes):
@@ -1213,12 +1556,53 @@ class AiOpsClientApp:
                         paths.append(f.decode("gbk", errors="replace"))
                 else:
                     paths.append(str(f))
-            if paths:
-                self.root.after(0, lambda p=list(paths): self._add_images_from_paths(p))
+            return paths
+
+        def _is_image_file(p: str) -> bool:
+            ext = os.path.splitext(p)[1].lower()
+            return ext in (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp")
+
+        def on_drop_chat_zones(files: Any) -> None:
+            paths = [p for p in _normalize_drop_paths(files) if p and os.path.isfile(p)]
+            if not paths:
+                return
+            imgs: list[str] = []
+            for p in paths:
+                if _is_image_file(p):
+                    try:
+                        Image.open(p)
+                        imgs.append(p)
+                    except Exception:
+                        self.root.after(0, lambda q=p: self._maybe_sftp_from_drop(q))
+                else:
+                    self.root.after(0, lambda q=p: self._maybe_sftp_from_drop(q))
+            if imgs:
+                self.root.after(0, lambda pl=list(imgs): self._add_images_from_paths(pl))
+
+        def on_drop_sftp_zones(files: Any) -> None:
+            paths = [p for p in _normalize_drop_paths(files) if p and os.path.isfile(p)]
+            if not paths:
+                return
+            first = paths[0]
+            self.root.after(0, lambda q=first: self._maybe_sftp_from_drop(q))
 
         for w in (self._lf_chat_thumbs, self._lf_log, self.log):
             try:
-                windnd.hook_dropfiles(w, on_drop)
+                windnd.hook_dropfiles(w, on_drop_chat_zones)
+            except Exception:
+                pass
+        for w in (
+            self._lf_preview,
+            self._ssh_term,
+            getattr(self, "_chat_row", None),
+            self.chat_entry,
+            self._frame_conn,
+            getattr(self, "preview_label", None),
+        ):
+            if w is None:
+                continue
+            try:
+                windnd.hook_dropfiles(w, on_drop_sftp_zones)
             except Exception:
                 pass
 
@@ -1318,6 +1702,10 @@ class AiOpsClientApp:
             self._btn_sftp.configure(text=self._tr("chat.sftp"))
         if getattr(self, "_btn_chat_interrupt", None):
             self._btn_chat_interrupt.configure(text=self._tr("chat.interrupt"))
+        if getattr(self, "_btn_copy_license_uuid", None):
+            self._btn_copy_license_uuid.configure(text=self._tr("status.copy_uuid"))
+        if getattr(self, "_btn_switch_auth", None):
+            self._btn_switch_auth.configure(text=self._tr("status.switch_auth"))
         if getattr(self, "_frame_conn", None):
             self._frame_conn.configure(text=self._tr("status.conn.title"))
         self._lf_cluster.configure(text=self._tr("cluster.title"))
@@ -1435,6 +1823,7 @@ class AiOpsClientApp:
 
     def _on_cluster_row_toggle(self, *_a: Any) -> None:
         self._refresh_cluster_mcp_cache()
+        self._persist_session_state()
 
     def _append_cluster_row_ui(self, row: dict[str, Any]) -> None:
         fr = self._ttk.Frame(self._cluster_inner)
@@ -1476,6 +1865,7 @@ class AiOpsClientApp:
         del self._cluster_rows[idx]
         self._refresh_cluster_mcp_cache()
         self._refresh_cluster_summary_line()
+        self._persist_session_state()
 
     def _schedule_cluster_probe(self, row: dict[str, Any]) -> None:
         host = str(row.get("host", ""))
@@ -1546,6 +1936,7 @@ class AiOpsClientApp:
         self._schedule_cluster_probe(row)
         self._queue_asset_create(row)
         self._refresh_cluster_summary_line()
+        self._persist_session_state()
 
     def _merge_assets_from_server(self, assets: list[Any]) -> None:
         """从控端合并服务器资产（与授权码绑定）；密码仍只在本地 vault。"""
@@ -1596,6 +1987,7 @@ class AiOpsClientApp:
             self._schedule_cluster_probe(row)
         self._refresh_cluster_mcp_cache()
         self._refresh_cluster_summary_line()
+        self._persist_session_state()
 
     def _queue_asset_create(self, row: dict[str, Any]) -> None:
         if not self.logged_in or not self._session_base or not self._session_license_id:
@@ -1861,6 +2253,7 @@ class AiOpsClientApp:
                                 "licenseId": license_id,
                                 "balance": int(data.get("tokenBalance", 0)),
                                 "min_v": data.get("serverMinClientVersion"),
+                                "authPack": packed,
                             },
                         )
                     )
@@ -2017,169 +2410,209 @@ class AiOpsClientApp:
             pass
 
     def _run_chat_tool_loop(self, user_text: str, pending_images: list[Image.Image], base: str, license_id: str) -> None:
-        if pending_images:
-            parts: list[dict[str, Any]] = []
-            if user_text:
-                parts.append({"type": "text", "text": user_text})
-            else:
-                parts.append({"type": "text", "text": "(image)"})
-            for im in pending_images:
-                b64 = image_to_jpeg_base64(im)
-                parts.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}})
-            self.chat_messages.append({"role": "user", "content": parts})
-        else:
-            self.chat_messages.append({"role": "user", "content": user_text})
-        max_rounds = 8
-        for _ in range(max_rounds):
-            if self._chat_abort.is_set():
-                self._uiq.put(("log", self._tr("msg.chat_aborted"), True))
-                return
-            try:
-                r = requests.post(
-                    f"{base}/v1/chat",
-                    json={
-                        "licenseId": license_id,
-                        "mac": self.mac,
-                        "messages": self._messages_for_chat_api(),
-                    },
-                    timeout=120,
-                )
-            except Exception as e:
-                self._uiq.put(("log", uil.t(self._ui_locale, "net.err", err=e), True))
-                return
-            if self._chat_abort.is_set():
-                self._uiq.put(("log", self._tr("msg.chat_aborted"), True))
-                return
-            if r.status_code == 403:
-                self._uiq.put(("die", "对话 403"))
-                return
-            try:
-                data = r.json()
-            except Exception:
-                self._uiq.put(("log", r.text[:500], True))
-                return
-            if not data.get("ok"):
-                msg = data.get("message", "chat 失败")
-                if msg in ("revoked", "quota_exhausted"):
-                    self._uiq.put(("die", msg))
+        try:
+            if pending_images:
+                parts: list[dict[str, Any]] = []
+                if user_text:
+                    parts.append({"type": "text", "text": user_text})
                 else:
-                    self._uiq.put(("log", msg, True))
-                return
-            if "tokenBalance" in data:
-                self._uiq.put(("tokens", int(data["tokenBalance"])))
-            content = (data.get("content") or "").strip()
-            tool_calls = data.get("toolCalls") or []
-            if content:
-                self._uiq.put(("log", content))
-            if not tool_calls:
-                if content:
-                    self.chat_messages.append({"role": "assistant", "content": content})
-                break
-            oai_tools = []
-            for tc in tool_calls:
-                tid = tc.get("id") or ""
-                name = tc.get("name") or ""
-                args_raw = tc.get("arguments") or "{}"
-                oai_tools.append(
-                    {
-                        "id": tid,
-                        "type": "function",
-                        "function": {"name": name, "arguments": args_raw},
-                    }
-                )
-            asst: dict[str, Any] = {"role": "assistant", "tool_calls": oai_tools}
-            asst["content"] = content if content else None
-            self.chat_messages.append(asst)
-            for tc in tool_calls:
+                    parts.append({"type": "text", "text": "(image)"})
+                for im in pending_images:
+                    b64 = image_to_jpeg_base64(im)
+                    parts.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}})
+                self.chat_messages.append({"role": "user", "content": parts})
+            else:
+                self.chat_messages.append({"role": "user", "content": user_text})
+            max_rounds = 8
+            for _ in range(max_rounds):
                 if self._chat_abort.is_set():
                     self._uiq.put(("log", self._tr("msg.chat_aborted"), True))
                     return
-                tid = tc.get("id") or ""
-                name = tc.get("name") or ""
-                args_raw = tc.get("arguments") or "{}"
                 try:
-                    args = json.loads(args_raw)
-                except json.JSONDecodeError:
-                    args = {}
-                if name == "ssh_execute":
-                    self._uiq.put(
-                        (
-                            "ssh_stream",
-                            "\n\n>>> ssh_execute "
-                            + f"{args.get('username')}@{args.get('host')}:{args.get('port', 22)}\n>>> "
-                            + str(args.get("command", ""))
-                            + "\n\n",
-                        )
+                    r = requests.post(
+                        f"{base}/v1/chat",
+                        json={
+                            "licenseId": license_id,
+                            "mac": self.mac,
+                            "messages": self._messages_for_chat_api(),
+                        },
+                        timeout=120,
                     )
-                    out = _ssh_execute_impl(
-                        str(args.get("host", "")),
-                        str(args.get("username", "")),
-                        str(args.get("command", "")),
-                        int(args.get("port", 22) or 22),
-                        str(args.get("password", "") or ""),
-                        stream_cb=lambda t: self._uiq.put(("ssh_stream", t)),
-                        abort_event=self._chat_abort,
-                    )
-                    self._append_ops_md(name, args, out)
-                elif name == "runtime_exec":
-                    man = self._runtime_manifest
-                    if not man:
-                        try:
-                            man = ren.fetch_manifest(base)
-                        except Exception:
-                            man = {"artifacts": []}
-                    out = ren.runtime_exec_local(
-                        str(args.get("artifact_id", "")),
-                        str(args.get("command_line", "")),
-                        base,
-                        man,
-                        lambda s: self._uiq.put(("log", s)),
-                        lambda d, tt: self._uiq.put(("preflight_progress", d, tt)),
-                    )
-                    self._append_ops_md(name, args, out)
-                elif name == "exec_ssh_batch":
-                    batch_rows = self._rows_for_ssh_batch()
-                    if not batch_rows:
-                        out = "[exec_ssh_batch] 没有勾选且在线的主机"
+                except Exception as e:
+                    self._uiq.put(("log", uil.t(self._ui_locale, "net.err", err=e), True))
+                    return
+                if self._chat_abort.is_set():
+                    self._uiq.put(("log", self._tr("msg.chat_aborted"), True))
+                    return
+                if r.status_code == 403:
+                    self._uiq.put(("die", "对话 403"))
+                    return
+                try:
+                    data = r.json()
+                except Exception:
+                    self._uiq.put(("log", r.text[:500], True))
+                    return
+                if not data.get("ok"):
+                    msg = data.get("message", "chat 失败")
+                    if msg in ("revoked", "quota_exhausted"):
+                        self._uiq.put(("die", msg))
                     else:
+                        self._uiq.put(("log", msg, True))
+                    return
+                if "tokenBalance" in data:
+                    self._uiq.put(("tokens", int(data["tokenBalance"])))
+                content = (data.get("content") or "").strip()
+                tool_calls = data.get("toolCalls") or []
+                if content:
+                    self._uiq.put(("log", content))
+                if not tool_calls:
+                    if content:
+                        self.chat_messages.append({"role": "assistant", "content": content})
+                    break
+                oai_tools = []
+                for tc in tool_calls:
+                    tid = tc.get("id") or ""
+                    name = tc.get("name") or ""
+                    args_raw = tc.get("arguments") or "{}"
+                    oai_tools.append(
+                        {
+                            "id": tid,
+                            "type": "function",
+                            "function": {"name": name, "arguments": args_raw},
+                        }
+                    )
+                asst: dict[str, Any] = {"role": "assistant", "tool_calls": oai_tools}
+                asst["content"] = content if content else None
+                self.chat_messages.append(asst)
+                for tc in tool_calls:
+                    if self._chat_abort.is_set():
+                        self._uiq.put(("log", self._tr("msg.chat_aborted"), True))
+                        return
+                    tid = tc.get("id") or ""
+                    name = tc.get("name") or ""
+                    args_raw = tc.get("arguments") or "{}"
+                    try:
+                        args = json.loads(args_raw)
+                    except json.JSONDecodeError:
+                        args = {}
+                    if name == "ssh_execute":
                         self._uiq.put(
                             (
                                 "ssh_stream",
-                                f"\n\n>>> exec_ssh_batch ({len(batch_rows)} hosts)\n>>> "
+                                "\n\n>>> ssh_execute "
+                                + f"{args.get('username')}@{args.get('host')}:{args.get('port', 22)}\n>>> "
                                 + str(args.get("command", ""))
                                 + "\n\n",
                             )
                         )
-                        out = run_ssh_batch_on_rows(
-                            batch_rows,
+                        out = _ssh_execute_impl(
+                            str(args.get("host", "")),
+                            str(args.get("username", "")),
                             str(args.get("command", "")),
+                            int(args.get("port", 22) or 22),
+                            str(args.get("password", "") or ""),
                             stream_cb=lambda t: self._uiq.put(("ssh_stream", t)),
                             abort_event=self._chat_abort,
                         )
-                    self._append_ops_md(name, args, out)
-                elif name == "web_verify":
-                    out = web_verify_capture_b64(
-                        str(args.get("url", "")),
-                        str(args.get("wait_until", "load")),
-                        int(args.get("timeout_ms", 30000)),
-                        bool(args.get("full_page", False)),
-                    )
-                    log_out = out if len(out) < 400 else out[:200] + "…[truncated]"
-                    self._append_ops_md(name, args, log_out)
-                elif name == "lan_ops_auto_pipeline":
-                    self._uiq.put(("ssh_stream", "\n\n>>> lan_ops_auto_pipeline (cluster SSH + optional verify)\n\n"))
-                    vurl = str(args.get("verify_url", args.get("verifyUrl", "")))
-                    ttxt, b64shot = _lan_pipeline_core(
-                        str(args.get("command", "")),
-                        vurl,
-                        self.auth_pack_var.get().strip(),
-                    )
-                    out = ttxt if not b64shot else ttxt + "\n[web_verify_png_base64 omitted len=" + str(len(b64shot)) + "]"
-                    self._append_ops_md(name, args, out)
-                else:
-                    out = f"unknown tool: {name}"
-                self._uiq.put(("log", f"[tool {name}] {out}"))
-                self.chat_messages.append({"role": "tool", "tool_call_id": tid, "content": out})
+                        h0 = str(args.get("host", "")).strip()
+                        u0 = str(args.get("username", "")).strip()
+                        if h0 and u0:
+                            self._last_ssh_tool_target = {
+                                "host": h0,
+                                "port": int(args.get("port", 22) or 22),
+                                "username": u0,
+                                "password": str(args.get("password", "") or ""),
+                            }
+                        self._append_ops_md(name, args, out)
+                    elif name == "runtime_exec":
+                        man = self._runtime_manifest
+                        if not man:
+                            try:
+                                man = ren.fetch_manifest(base)
+                            except Exception:
+                                man = {"artifacts": []}
+                        out = ren.runtime_exec_local(
+                            str(args.get("artifact_id", "")),
+                            str(args.get("command_line", "")),
+                            base,
+                            man,
+                            lambda s: self._uiq.put(("log", s)),
+                            lambda d, tt: self._uiq.put(("preflight_progress", d, tt)),
+                        )
+                        self._append_ops_md(name, args, out)
+                    elif name == "exec_ssh_batch":
+                        batch_rows = self._rows_for_ssh_batch()
+                        if not batch_rows:
+                            out = "[exec_ssh_batch] 没有勾选且在线的主机"
+                        else:
+                            self._uiq.put(
+                                (
+                                    "ssh_stream",
+                                    f"\n\n>>> exec_ssh_batch ({len(batch_rows)} hosts)\n>>> "
+                                    + str(args.get("command", ""))
+                                    + "\n\n",
+                                )
+                            )
+                            out = run_ssh_batch_on_rows(
+                                batch_rows,
+                                str(args.get("command", "")),
+                                stream_cb=lambda t: self._uiq.put(("ssh_stream", t)),
+                                abort_event=self._chat_abort,
+                            )
+                        self._append_ops_md(name, args, out)
+                    elif name == "upload_local_file":
+                        local_path = str(args.get("local_path", "") or "").strip().strip('"')
+                        if not local_path:
+                            out = "[upload_local_file] local_path 不能为空"
+                        elif not os.path.isfile(local_path):
+                            out = "[upload_local_file] 本地文件不存在: " + local_path
+                        else:
+                            row, err = self._resolve_sftp_target_for_tool(args)
+                            if err:
+                                out = err
+                            elif row is None:
+                                out = "[upload_local_file] 无法解析目标主机"
+                            else:
+                                host = str(row.get("host", "")).strip()
+                                port = int(row.get("port", 22) or 22)
+                                user = str(row.get("username", "")).strip()
+                                pw = effective_cluster_password(row)
+                                if not pw:
+                                    pw = str(args.get("password", "") or "")
+                                base_name = os.path.basename(local_path) or "upload.bin"
+                                remote_path = (str(args.get("remote_path", "") or "").strip() or ("/tmp/" + base_name))
+                                self._uiq.put(
+                                    ("ssh_stream", f"\n\n>>> upload_local_file {local_path} -> {user}@{host}:{port}:{remote_path}\n")
+                                )
+                                out = _sftp_put_impl(host, port, user, pw, local_path, remote_path)
+                        self._append_ops_md(name, args, out)
+                    elif name == "web_verify":
+                        out = web_verify_capture_b64(
+                            str(args.get("url", "")),
+                            str(args.get("wait_until", "load")),
+                            int(args.get("timeout_ms", 30000)),
+                            bool(args.get("full_page", False)),
+                        )
+                        log_out = out if len(out) < 400 else out[:200] + "…[truncated]"
+                        self._append_ops_md(name, args, log_out)
+                    elif name == "lan_ops_auto_pipeline":
+                        self._uiq.put(("ssh_stream", "\n\n>>> lan_ops_auto_pipeline (cluster SSH + optional verify)\n\n"))
+                        vurl = str(args.get("verify_url", args.get("verifyUrl", "")))
+                        ttxt, b64shot = _lan_pipeline_core(
+                            str(args.get("command", "")),
+                            vurl,
+                            self.auth_pack_var.get().strip(),
+                        )
+                        out = (
+                            ttxt if not b64shot else ttxt + "\n[web_verify_png_base64 omitted len=" + str(len(b64shot)) + "]"
+                        )
+                        self._append_ops_md(name, args, out)
+                    else:
+                        out = f"unknown tool: {name}"
+                    self._uiq.put(("log", f"[tool {name}] {out}"))
+                    self.chat_messages.append({"role": "tool", "tool_call_id": tid, "content": out})
+        finally:
+            self._persist_session_state(license_id)
 
     def _send_vision(self) -> None:
         if not self.logged_in:
@@ -2228,6 +2661,7 @@ class AiOpsClientApp:
         threading.Thread(target=work, daemon=True).start()
 
     def _lock_ui(self, reason: str) -> None:
+        self._persist_session_state()
         self._stop_ops_ws()
         try:
             self._append_log(self._tr("lock.title") + ": " + str(reason), True)
@@ -2262,6 +2696,7 @@ class AiOpsClientApp:
             pass
 
     def _force_exit(self, reason: str) -> None:
+        self._persist_session_state()
         self._stop_ops_ws()
         self._stop_hb.set()
         try:
@@ -2358,6 +2793,10 @@ class AiOpsClientApp:
                     self._token_balance = int(d.get("balance", 0))
                     self._refresh_token_label()
                     self.url_hint.configure(text=self._tr("auth.connected", url=self._session_base))
+                    ap = str(d.get("authPack", "")).strip()
+                    if ap:
+                        self._save_saved_auth_pack(ap)
+                    self._restore_session_state(self._session_license_id)
                     self._append_log(self._tr("log.login_ok"))
                     self._set_auth_visible(False)
                     self._refresh_connection_info()
@@ -2376,6 +2815,7 @@ class AiOpsClientApp:
         global _MCP_APP_INSTANCE
         if _MCP_APP_INSTANCE is self:
             _MCP_APP_INSTANCE = None
+        self._persist_session_state()
         self._stop_ops_ws()
         self._stop_hb.set()
         try:

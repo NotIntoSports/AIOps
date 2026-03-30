@@ -7,7 +7,9 @@ import com.aiops.admin.dto.AuthResponse;
 import com.aiops.admin.dto.HeartbeatRequest;
 import com.aiops.admin.dto.HeartbeatResponse;
 import com.aiops.admin.entity.AuthCode;
+import com.aiops.admin.entity.ModelUsageStat;
 import com.aiops.admin.repo.AuthCodeRepository;
+import com.aiops.admin.repo.ModelUsageStatRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,6 +25,7 @@ import java.util.UUID;
 public class AuthCodeService {
 
     private final AuthCodeRepository authCodeRepository;
+    private final ModelUsageStatRepository modelUsageStatRepository;
     private final AiOpsProperties properties;
     private final PublicBaseUrlService publicBaseUrlService;
 
@@ -246,6 +249,11 @@ public class AuthCodeService {
 
     @Transactional
     public void recordUsage(String licenseId, int totalTokens) {
+        recordUsage(licenseId, totalTokens, null, null);
+    }
+
+    @Transactional
+    public void recordUsage(String licenseId, int totalTokens, String providerName, String providerModel) {
         AuthCode ac = authCodeRepository.findByCode(licenseId.trim()).orElse(null);
         if (ac == null) {
             return;
@@ -261,7 +269,27 @@ public class AuthCodeService {
         } else {
             ac.setUsedTokens(next);
         }
+        if (providerName != null && !providerName.isBlank()) {
+            ac.setLastAiProvider(providerName.trim());
+        }
+        if (providerModel != null && !providerModel.isBlank()) {
+            ac.setLastAiModel(providerModel.trim());
+        }
+        if ((providerName != null && !providerName.isBlank()) || (providerModel != null && !providerModel.isBlank())) {
+            ac.setLastAiUsedAt(Instant.now());
+        }
         authCodeRepository.save(ac);
+
+        String p = providerName != null ? providerName.trim() : "";
+        String m = providerModel != null ? providerModel.trim() : "";
+        if (add > 0 && !p.isBlank() && !m.isBlank()) {
+            ModelUsageStat stat = modelUsageStatRepository.findByProviderNameAndModelName(p, m)
+                    .orElseGet(() -> ModelUsageStat.builder().providerName(p).modelName(m).build());
+            stat.setTotalTokens(stat.getTotalTokens() + add);
+            stat.setRequestCount(stat.getRequestCount() + 1);
+            stat.setLastUsedAt(Instant.now());
+            modelUsageStatRepository.save(stat);
+        }
     }
 
     public long getRemainingBalance(String licenseId) {

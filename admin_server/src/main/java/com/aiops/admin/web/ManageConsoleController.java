@@ -4,10 +4,15 @@ import com.aiops.admin.config.AiOpsProperties;
 import com.aiops.admin.config.PublicBaseUrlService;
 import com.aiops.admin.entity.AiProvider;
 import com.aiops.admin.entity.AuthCode;
+import com.aiops.admin.entity.ModelUsageStat;
 import com.aiops.admin.repo.AiProviderRepository;
 import com.aiops.admin.repo.AuthCodeRepository;
+import com.aiops.admin.repo.ModelUsageStatRepository;
 import com.aiops.admin.service.AuthCodeService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.*;
@@ -17,6 +22,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,9 +40,11 @@ public class ManageConsoleController {
 
     private final AuthCodeRepository authCodeRepository;
     private final AiProviderRepository aiProviderRepository;
+    private final ModelUsageStatRepository modelUsageStatRepository;
     private final AuthCodeService authCodeService;
     private final AiOpsProperties aiOpsProperties;
     private final PublicBaseUrlService publicBaseUrlService;
+    private static final int USAGE_PAGE_SIZE = 4;
 
     @GetMapping("/manage/login")
     public String loginPage() {
@@ -60,8 +68,43 @@ public class ManageConsoleController {
         return "redirect:/manage/login?error=1";
     }
 
+    @PostMapping("/manage/change-password")
+    public String changePassword(
+            @RequestParam("currentPassword") String currentPassword,
+            @RequestParam("newPassword") String newPassword,
+            @RequestParam("confirmPassword") String confirmPassword,
+            jakarta.servlet.http.HttpSession session,
+            RedirectAttributes ra
+    ) {
+        if (!Boolean.TRUE.equals(session.getAttribute("MANAGE_AUTH"))) {
+            return "redirect:/manage/login";
+        }
+        var m = aiOpsProperties.getManage();
+        String cp = m.getPassword() != null ? m.getPassword() : "";
+        if (cp.isBlank()) {
+            ra.addFlashAttribute("pwdMsgKey", "manage.pwd.disabled");
+            return "redirect:/manage";
+        }
+        if (!cp.equals(currentPassword != null ? currentPassword : "")) {
+            ra.addFlashAttribute("pwdMsgKey", "manage.pwd.current_bad");
+            return "redirect:/manage";
+        }
+        String np = newPassword != null ? newPassword.trim() : "";
+        if (np.length() < 6) {
+            ra.addFlashAttribute("pwdMsgKey", "manage.pwd.too_short");
+            return "redirect:/manage";
+        }
+        if (!np.equals(confirmPassword != null ? confirmPassword.trim() : "")) {
+            ra.addFlashAttribute("pwdMsgKey", "manage.pwd.not_match");
+            return "redirect:/manage";
+        }
+        m.setPassword(np);
+        ra.addFlashAttribute("pwdMsgKey", "manage.pwd.changed");
+        return "redirect:/manage";
+    }
+
     @GetMapping("/manage")
-    public String dashboard(Model model) {
+    public String dashboard(jakarta.servlet.http.HttpSession session, Model model) {
         List<AuthCode> codes = authCodeRepository.findAllByOrderByIdDesc();
         Instant now = Instant.now();
         model.addAttribute("codes", codes);
@@ -73,7 +116,31 @@ public class ManageConsoleController {
         model.addAttribute("publicBaseUrl", publicBaseUrlService.effectiveBaseUrl());
         model.addAttribute("defaultValidityHours", aiOpsProperties.getAuthCode().getDefaultValidityHours());
         model.addAttribute("maxValidityHours", aiOpsProperties.getAuthCode().getMaxValidityHours());
+        UsagePage up = usagePage(0, USAGE_PAGE_SIZE);
+        model.addAttribute("usageRows", up.rows);
+        model.addAttribute("usageTotalTokens", up.totalTokens);
+        model.addAttribute("usagePage", up.page);
+        model.addAttribute("usageSize", up.size);
+        model.addAttribute("usageTotalPages", up.totalPages);
+        Object mu = session.getAttribute("MANAGE_USER");
+        model.addAttribute("manageUser", mu == null ? "" : String.valueOf(mu));
         return "manage/index";
+    }
+
+    @GetMapping("/manage/usage-models")
+    @ResponseBody
+    public Map<String, Object> usageModels(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "4") int size
+    ) {
+        UsagePage up = usagePage(page, size);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("rows", up.rows);
+        m.put("totalTokens", up.totalTokens);
+        m.put("page", up.page);
+        m.put("size", up.size);
+        m.put("totalPages", up.totalPages);
+        return m;
     }
 
     @GetMapping("/manage/auth-codes/live")
@@ -101,6 +168,8 @@ public class ManageConsoleController {
         int max = aiOpsProperties.getAuthCode().getMaxValidityHours();
         int hours = validityHours != null ? validityHours : def;
         hours = Math.min(Math.max(1, hours), Math.max(1, max));
+        // Keep the latest chosen validity as the new default for subsequent generations.
+        aiOpsProperties.getAuthCode().setDefaultValidityHours(hours);
         String pack = authCodeService.generateEncodedAuthPack(totalQuota, hours);
         ra.addFlashAttribute("generatedPack", pack);
         return "redirect:/manage";
@@ -124,9 +193,78 @@ public class ManageConsoleController {
         return "redirect:/manage";
     }
 
+    @PostMapping("/manage/auth-codes/{id}/enable")
+    public String enable(@PathVariable Long id) {
+        authCodeRepository.findById(id).ifPresent(ac -> {
+            // Enable only clears REVOKED; QUOTA_EXHAUSTED is derived from remaining tokens.
+            if ("REVOKED".equalsIgnoreCase(ac.getStatus())) {
+                ac.setStatus("ACTIVE");
+                if (authCodeService.isQuotaExhausted(ac)) {
+                    ac.setStatus("QUOTA_EXHAUSTED");
+                }
+                authCodeRepository.save(ac);
+            }
+        });
+        return "redirect:/manage";
+    }
+
+    @PostMapping("/manage/auth-codes/extend")
+    public String extend(
+            @RequestParam("id") Long id,
+            @RequestParam(required = false) Integer addHours,
+            @RequestParam(required = false) Integer addDays,
+            @RequestParam(required = false) Long addTokens
+    ) {
+        authCodeRepository.findById(id).ifPresent(ac -> {
+            int h = addHours != null ? addHours : 0;
+            int d = addDays != null ? addDays : 0;
+            long t = addTokens != null ? addTokens : 0;
+
+            if (h < 0) h = 0;
+            if (d < 0) d = 0;
+            if (t < 0) t = 0;
+
+            // If both are provided, prefer days (rule: >24h uses day-unit).
+            if (d > 0) {
+                h = 0;
+            } else if (h > 24) {
+                d = (h + 23) / 24;
+                h = 0;
+            }
+
+            if (d > 30) d = 30;
+            if (h > 24) h = 24;
+
+            boolean changed = (h > 0) || (d > 0) || (t > 0);
+            if (!changed) {
+                return;
+            }
+
+            if (h > 0) {
+                ac.setExpiryDate(ac.getExpiryDate().plus(h, ChronoUnit.HOURS));
+            }
+            if (d > 0) {
+                ac.setExpiryDate(ac.getExpiryDate().plus(d, ChronoUnit.DAYS));
+            }
+            if (t > 0) {
+                ac.setTotalQuota(ac.getTotalQuota() + t);
+            }
+
+            // Extension is an admin action: clear REVOKED and re-compute quota status.
+            if ("REVOKED".equalsIgnoreCase(ac.getStatus())) {
+                ac.setStatus("ACTIVE");
+            }
+            ac.setStatus(authCodeService.isQuotaExhausted(ac) ? "QUOTA_EXHAUSTED" : "ACTIVE");
+            authCodeRepository.save(ac);
+        });
+        return "redirect:/manage";
+    }
+
     @GetMapping("/manage/providers")
-    public String providers(Model model) {
+    public String providers(jakarta.servlet.http.HttpSession session, Model model) {
         model.addAttribute("providers", aiProviderRepository.findAll());
+        Object mu = session.getAttribute("MANAGE_USER");
+        model.addAttribute("manageUser", mu == null ? "" : String.valueOf(mu));
         return "manage/providers";
     }
 
@@ -195,6 +333,8 @@ public class ManageConsoleController {
         row.put("totalQuota", total);
         row.put("usageWidth", width);
         row.put("lastHeartbeatText", code.getLastHeartbeat() != null ? HEARTBEAT_FMT.format(code.getLastHeartbeat()) : null);
+        row.put("lastAiProvider", code.getLastAiProvider());
+        row.put("lastAiModel", code.getLastAiModel());
         row.put("lifetimeUsedTokens", code.getLifetimeUsedTokens());
         row.put("createdAtText", code.getCreatedAt() != null ? HEARTBEAT_FMT.format(code.getCreatedAt()) : null);
         return row;
@@ -204,4 +344,38 @@ public class ManageConsoleController {
         Instant heartbeat = code.getLastHeartbeat();
         return heartbeat != null && Duration.between(heartbeat, now).getSeconds() <= ONLINE_SECONDS;
     }
+
+    private UsagePage usagePage(int page, int size) {
+        int p = Math.max(0, page);
+        int s = Math.max(1, Math.min(50, size));
+        Page<ModelUsageStat> pg = modelUsageStatRepository.findByTotalTokensGreaterThan(
+                0L,
+                PageRequest.of(
+                        p,
+                        s,
+                        Sort.by(Sort.Direction.DESC, "totalTokens")
+                                .and(Sort.by(Sort.Direction.DESC, "requestCount"))
+                                .and(Sort.by(Sort.Direction.ASC, "providerName"))
+                                .and(Sort.by(Sort.Direction.ASC, "modelName"))
+                )
+        );
+        List<Map<String, Object>> rows = new ArrayList<>();
+        long sum = 0L;
+        for (ModelUsageStat r : pg.getContent()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("provider", r.getProviderName());
+            m.put("model", r.getModelName());
+            m.put("tokens", r.getTotalTokens());
+            m.put("requests", r.getRequestCount());
+            rows.add(m);
+            sum += r.getTotalTokens();
+        }
+        long totalUsed = 0L;
+        for (AuthCode c : authCodeRepository.findAll()) {
+            totalUsed += Math.max(0L, c.getLifetimeUsedTokens());
+        }
+        return new UsagePage(rows, totalUsed, pg.getNumber(), pg.getSize(), pg.getTotalPages());
+    }
+
+    private record UsagePage(List<Map<String, Object>> rows, long totalTokens, int page, int size, int totalPages) {}
 }
