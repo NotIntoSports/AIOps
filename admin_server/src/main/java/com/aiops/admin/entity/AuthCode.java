@@ -29,6 +29,13 @@ public class AuthCode {
     @Builder.Default
     private long usedTokens = 0L;
 
+    /**
+     * Total tokens ever consumed across resets; never cleared by admin "reset usage".
+     */
+    @Column(nullable = false)
+    @Builder.Default
+    private long lifetimeUsedTokens = 0L;
+
     @Column(nullable = false)
     private long totalQuota;
 

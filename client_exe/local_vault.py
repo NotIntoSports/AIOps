@@ -81,6 +81,21 @@ def get_asset_password(asset_id: int) -> str | None:
     return ent.get("password") if ent else None
 
 
+def cluster_secret_key(host: str, port: int, username: str) -> str:
+    return f"cl:{(host or '').strip()}|{int(port)}|{(username or '').strip()}"
+
+
+def set_cluster_password(host: str, port: int, username: str, password: str) -> None:
+    m = load_passwords()
+    m[cluster_secret_key(host, port, username)] = {"password": password}
+    save_passwords(m)
+
+
+def get_cluster_password(host: str, port: int, username: str) -> str | None:
+    ent = load_passwords().get(cluster_secret_key(host, port, username))
+    return ent.get("password") if ent else None
+
+
 def touch_credentials_file() -> None:
     p = credentials_path()
     if p.is_file():

@@ -29,7 +29,6 @@ public class AuthCodeService {
     @Transactional
     public String generateEncodedAuthPack(long totalQuota, int validityHours) {
         String uuid = UUID.randomUUID().toString();
-        String base = publicBaseUrlService.effectiveBaseUrl();
         int defH = Math.max(1, properties.getAuthCode().getDefaultValidityHours());
         int maxH = Math.max(1, properties.getAuthCode().getMaxValidityHours());
         int h = validityHours > 0 ? validityHours : defH;
@@ -43,7 +42,11 @@ public class AuthCodeService {
                 .usedTokens(0)
                 .build();
         authCodeRepository.save(row);
-        String payload = base + "|" + uuid;
+        return encodeAuthPack(uuid);
+    }
+
+    public String encodeAuthPack(String licenseId) {
+        String payload = publicBaseUrlService.effectiveBaseUrl() + "|" + licenseId.trim();
         return Base64.getEncoder().encodeToString(payload.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -206,6 +209,19 @@ public class AuthCodeService {
                 .build();
     }
 
+    /**
+     * WebSocket client (EXE) handshake: same MAC binding and quota rules as REST, without throwing.
+     */
+    @Transactional(readOnly = true)
+    public boolean isValidOpsClient(String licenseId, String mac) {
+        try {
+            requireUsable(licenseId, mac);
+            return true;
+        } catch (IllegalStateException e) {
+            return false;
+        }
+    }
+
     @Transactional(readOnly = true)
     public AuthCode requireUsable(String licenseId, String mac) {
         AuthCode ac = authCodeRepository.findByCode(licenseId.trim())
@@ -234,7 +250,9 @@ public class AuthCodeService {
         if (ac == null) {
             return;
         }
-        long next = ac.getUsedTokens() + (long) totalTokens;
+        long add = (long) totalTokens;
+        long next = ac.getUsedTokens() + add;
+        ac.setLifetimeUsedTokens(ac.getLifetimeUsedTokens() + add);
         if (ac.getTotalQuota() > 0 && next >= ac.getTotalQuota()) {
             ac.setUsedTokens(ac.getTotalQuota());
             if (!"REVOKED".equalsIgnoreCase(ac.getStatus())) {

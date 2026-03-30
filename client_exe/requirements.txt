@@ -4,3 +4,5 @@ Pillow>=10.0.0
 requests>=2.31.0
 paramiko>=3.4.0
 cryptography>=42.0.0
+websocket-client>=1.7.0
+windnd>=1.0.7

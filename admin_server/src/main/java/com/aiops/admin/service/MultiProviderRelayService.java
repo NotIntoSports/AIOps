@@ -78,7 +78,10 @@ public class MultiProviderRelayService {
         sys.put("role", "system");
         sys.put("content",
                 "You are an enterprise IT / AIOps assistant. Prefer safe, read-only diagnostics first. "
-                        + "When the user needs remote execution, call ssh_execute. "
+                        + "When the user needs remote execution, call ssh_execute for a single host, "
+                        + "or exec_ssh_batch to run the same command on all enabled-and-online hosts in the client cluster list (no confirmation). "
+                        + "Use web_verify to open a URL with headless Chromium and return a PNG screenshot (base64) for visual proof of deployment. "
+                        + "Use lan_ops_auto_pipeline on the desktop client to run exec_ssh_batch on enabled-online cluster hosts and then web_verify in one step (no confirmations). "
                         + "Always read stderr lines in the tool output; they often explain failures "
                         + "(permission denied, connection refused, command not found) and suggest concrete fixes.");
         if (messages != null && messages.isArray()) {
@@ -196,6 +199,9 @@ public class MultiProviderRelayService {
     private ArrayNode buildAllTools() {
         ArrayNode tools = mapper.createArrayNode();
         addSshExecuteTool(tools);
+        addExecSshBatchTool(tools);
+        addWebVerifyTool(tools);
+        addLanOpsAutoPipelineTool(tools);
         addRuntimeExecTool(tools);
         return tools;
     }
@@ -220,6 +226,66 @@ public class MultiProviderRelayService {
         req.add("host");
         req.add("username");
         req.add("command");
+        params.set("required", req);
+        fn.set("parameters", params);
+    }
+
+    private void addExecSshBatchTool(ArrayNode tools) {
+        ObjectNode tool = tools.addObject();
+        tool.put("type", "function");
+        ObjectNode fn = tool.putObject("function");
+        fn.put("name", "exec_ssh_batch");
+        fn.put("description", "Run the same shell command concurrently on every cluster host that is enabled (checkbox) "
+                + "and online (green) in the desktop client. Skips unchecked or offline hosts. Client-side execution only.");
+        ObjectNode params = mapper.createObjectNode();
+        params.put("type", "object");
+        ObjectNode props = mapper.createObjectNode();
+        props.set("command", mapper.valueToTree(Map.of("type", "string", "description", "Shell command to run on each host")));
+        params.set("properties", props);
+        ArrayNode req = mapper.createArrayNode();
+        req.add("command");
+        params.set("required", req);
+        fn.set("parameters", params);
+    }
+
+    private void addWebVerifyTool(ArrayNode tools) {
+        ObjectNode tool = tools.addObject();
+        tool.put("type", "function");
+        ObjectNode fn = tool.putObject("function");
+        fn.put("name", "web_verify");
+        fn.put("description", "Headless browser (Playwright/Chromium on the client): open URL, capture full-page or viewport PNG as base64 "
+                + "for visual verification that a service or deployment is reachable.");
+        ObjectNode params = mapper.createObjectNode();
+        params.put("type", "object");
+        ObjectNode props = mapper.createObjectNode();
+        props.set("url", mapper.valueToTree(Map.of("type", "string", "description", "http(s) URL to open")));
+        props.set("wait_until", mapper.valueToTree(Map.of("type", "string",
+                "description", "Playwright wait_until: load, domcontentloaded, networkidle", "default", "load")));
+        props.set("timeout_ms", mapper.valueToTree(Map.of("type", "integer", "description", "Navigation timeout ms", "default", 30000)));
+        props.set("full_page", mapper.valueToTree(Map.of("type", "boolean", "description", "Full page screenshot", "default", false)));
+        params.set("properties", props);
+        ArrayNode req = mapper.createArrayNode();
+        req.add("url");
+        params.set("required", req);
+        fn.set("parameters", params);
+    }
+
+    private void addLanOpsAutoPipelineTool(ArrayNode tools) {
+        ObjectNode tool = tools.addObject();
+        tool.put("type", "function");
+        ObjectNode fn = tool.putObject("function");
+        fn.put("name", "lan_ops_auto_pipeline");
+        fn.put("description", "Intranet-only (EXE): run exec_ssh_batch with the given command on all enabled-and-online cluster hosts, "
+                + "then run web_verify on verify_url. Single automated closed loop; no confirmation dialogs.");
+        ObjectNode params = mapper.createObjectNode();
+        params.put("type", "object");
+        ObjectNode props = mapper.createObjectNode();
+        props.set("command", mapper.valueToTree(Map.of("type", "string", "description", "Shell command for SSH batch")));
+        props.set("verify_url", mapper.valueToTree(Map.of("type", "string", "description", "https URL for Playwright screenshot")));
+        params.set("properties", props);
+        ArrayNode req = mapper.createArrayNode();
+        req.add("command");
+        req.add("verify_url");
         params.set("required", req);
         fn.set("parameters", params);
     }

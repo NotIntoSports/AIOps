@@ -13,12 +13,24 @@ import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Controller
 @RequiredArgsConstructor
 public class ManageConsoleController {
+
+    private static final long ONLINE_SECONDS = 90L;
+    private static final int AUTO_REFRESH_SECONDS = 5;
+    private static final int AUTO_REFRESH_MS = AUTO_REFRESH_SECONDS * 1000;
+    private static final DateTimeFormatter HEARTBEAT_FMT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
 
     private final AuthCodeRepository authCodeRepository;
     private final AiProviderRepository aiProviderRepository;
@@ -53,12 +65,30 @@ public class ManageConsoleController {
         List<AuthCode> codes = authCodeRepository.findAllByOrderByIdDesc();
         Instant now = Instant.now();
         model.addAttribute("codes", codes);
+        model.addAttribute("authPacks", buildAuthPackMap(codes));
         model.addAttribute("now", now);
-        model.addAttribute("onlineSeconds", 90L);
+        model.addAttribute("onlineSeconds", ONLINE_SECONDS);
+        model.addAttribute("autoRefreshSeconds", AUTO_REFRESH_SECONDS);
+        model.addAttribute("autoRefreshMs", AUTO_REFRESH_MS);
         model.addAttribute("publicBaseUrl", publicBaseUrlService.effectiveBaseUrl());
         model.addAttribute("defaultValidityHours", aiOpsProperties.getAuthCode().getDefaultValidityHours());
         model.addAttribute("maxValidityHours", aiOpsProperties.getAuthCode().getMaxValidityHours());
         return "manage/index";
+    }
+
+    @GetMapping("/manage/auth-codes/live")
+    @ResponseBody
+    public Map<String, Object> liveAuthCodes() {
+        List<AuthCode> codes = authCodeRepository.findAllByOrderByIdDesc();
+        Instant now = Instant.now();
+        List<Map<String, Object>> rows = new ArrayList<>(codes.size());
+        for (AuthCode code : codes) {
+            rows.add(toLiveRow(code, now));
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("rows", rows);
+        result.put("serverNow", now.toString());
+        return result;
     }
 
     @PostMapping("/manage/auth-codes/generate")
@@ -135,5 +165,43 @@ public class ManageConsoleController {
     public String deleteProvider(@PathVariable Long id) {
         aiProviderRepository.deleteById(id);
         return "redirect:/manage/providers";
+    }
+
+    private Map<Long, String> buildAuthPackMap(List<AuthCode> codes) {
+        Map<Long, String> authPacks = new LinkedHashMap<>();
+        for (AuthCode code : codes) {
+            authPacks.put(code.getId(), authCodeService.encodeAuthPack(code.getCode()));
+        }
+        return authPacks;
+    }
+
+    private Map<String, Object> toLiveRow(AuthCode code, Instant now) {
+        boolean online = isOnline(code, now);
+        long used = code.getUsedTokens();
+        long total = code.getTotalQuota();
+        double pct = total > 0 ? (100.0 * used / total) : 0.0;
+        double width = Math.max(0.0, Math.min(100.0, pct));
+
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", code.getId());
+        row.put("code", code.getCode());
+        row.put("authPack", authCodeService.encodeAuthPack(code.getCode()));
+        row.put("status", code.getStatus());
+        row.put("online", online);
+        row.put("lastComputerName", code.getLastComputerName());
+        row.put("lastIp", code.getLastIp());
+        row.put("bindMac", code.getBindMac());
+        row.put("usedTokens", used);
+        row.put("totalQuota", total);
+        row.put("usageWidth", width);
+        row.put("lastHeartbeatText", code.getLastHeartbeat() != null ? HEARTBEAT_FMT.format(code.getLastHeartbeat()) : null);
+        row.put("lifetimeUsedTokens", code.getLifetimeUsedTokens());
+        row.put("createdAtText", code.getCreatedAt() != null ? HEARTBEAT_FMT.format(code.getCreatedAt()) : null);
+        return row;
+    }
+
+    private boolean isOnline(AuthCode code, Instant now) {
+        Instant heartbeat = code.getLastHeartbeat();
+        return heartbeat != null && Duration.between(heartbeat, now).getSeconds() <= ONLINE_SECONDS;
     }
 }

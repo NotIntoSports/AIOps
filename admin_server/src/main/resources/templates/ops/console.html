@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html th:lang="${#locale.language}" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <title th:text="#{ops.page_title}">Ops</title>
+    <style>
+        body { font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; margin: 0; min-height: 100vh; display: flex; flex-direction: column; }
+        header { padding: 0.75rem 1rem; border-bottom: 1px solid #30363d; display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+        header a { color: #58a6ff; text-decoration: none; }
+        h1 { font-size: 1rem; margin: 0; font-weight: 600; }
+        .mono { font-family: ui-monospace, monospace; font-size: 0.8rem; word-break: break-all; }
+        .banner { padding: 0.6rem 1rem; font-size: 0.75rem; border-bottom: 1px solid #21262d; }
+        .banner.wan { background: #1a2f1a; color: #8ddb9a; }
+        .banner.lan { background: #1f2433; color: #9ba3c9; }
+        .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0; flex: 1; min-height: 0; }
+        @media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } }
+        .col { border-right: 1px solid #30363d; padding: 0.65rem; display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+        .col:last-child { border-right: none; }
+        .col h2 { font-size: 0.72rem; color: #8b949e; margin: 0 0 0.5rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
+        .panel { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 0.5rem; margin-bottom: 0.5rem; }
+        .row { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; margin-bottom: 0.35rem; }
+        .row label { font-size: 0.72rem; color: #8b949e; min-width: 4.5rem; }
+        input.inp { background: #0d1117; border: 1px solid #30363d; color: #e6edf3; border-radius: 6px; padding: 0.35rem 0.45rem; font-size: 0.78rem; flex: 1; min-width: 120px; }
+        textarea.cmd { width: 100%; flex: 1; min-height: 88px; box-sizing: border-box; background: #0d1117; border: 1px solid #30363d; color: #e6edf3; border-radius: 8px; padding: 0.45rem; font-family: ui-monospace, monospace; font-size: 0.78rem; resize: vertical; }
+        .actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
+        button, .btn { padding: 0.4rem 0.65rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.78rem; }
+        .btn-primary { background: #238636; color: #fff; }
+        .btn-wan { background: #1f6feb; color: #fff; }
+        .btn-muted { background: #21262d; color: #e6edf3; border: 1px solid #30363d; }
+        .layout { display: grid; grid-template-columns: 200px 1fr 300px; gap: 0; min-height: 220px; }
+        @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+        .panel-nb { padding: 0.4rem; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid #30363d; }
+        .panel-nb:last-child { border-right: none; }
+        #tree { font-size: 0.78rem; color: #8b949e; flex: 1; overflow: auto; }
+        .tree-row { padding: 0.3rem 0; border-bottom: 1px solid #21262d; }
+        .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+        .dot.on { background: #3fb950; }
+        .dot.off { background: #484f58; }
+        #sshLog { flex: 1; min-height: 160px; background: #0d1117; border: 1px solid #30363d; border-radius: 8px; padding: 0.45rem; overflow: auto; font-family: ui-monospace, monospace; font-size: 0.7rem; white-space: pre-wrap; word-break: break-word; }
+        #previewCard { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 0.45rem; min-height: 100px; }
+        #previewCard img { max-width: 100%; border-radius: 4px; }
+        .ws { font-size: 0.72rem; color: #8b949e; }
+        .ws.ok { color: #3fb950; }
+        .ws.err { color: #f85149; }
+        .hint { font-size: 0.68rem; color: #484f58; margin: 0.25rem 0 0; line-height: 1.3; }
+    </style>
+</head>
+<body>
+<header>
+    <a href="/manage" th:text="#{ops.back_manage}">←</a>
+    <h1 th:text="#{ops.heading}">Console</h1>
+    <span class="mono" th:text="${licenseCode}">uuid</span>
+    <span id="wsState" class="ws" th:text="#{ops.ws.disconnected}">off</span>
+</header>
+<div class="banner wan" th:text="#{ops.wan.banner}">WAN</div>
+<div class="col" style="border:none;padding:0.65rem 1rem;">
+    <div class="panel">
+        <h2 th:text="#{ops.wan.panel.title}">WAN</h2>
+        <p class="hint" th:text="#{ops.wan.panel.hint}">hint</p>
+        <div class="row"><label th:text="#{ops.wan.host}">Host</label><input id="wanHost" class="inp" placeholder="203.0.113.10" autocomplete="off"/></div>
+        <div class="row"><label th:text="#{ops.wan.port}">Port</label><input id="wanPort" class="inp" type="number" value="22" style="max-width:5rem"/></div>
+        <div class="row"><label th:text="#{ops.wan.user}">User</label><input id="wanUser" class="inp" value="root" autocomplete="off"/></div>
+        <div class="row"><label th:text="#{ops.wan.pass}">Pass</label><input id="wanPass" class="inp" type="password" autocomplete="off"/></div>
+        <div class="row" style="flex-direction:column;align-items:stretch;"><label th:text="#{ops.wan.sshCmd}">cmd</label><textarea id="wanSshCmd" class="cmd" style="min-height:72px;" th:placeholder="#{ops.wan.ssh.placeholder}"></textarea></div>
+        <div class="row" style="flex-direction:column;align-items:stretch;"><label th:text="#{ops.wan.verifyUrl}">url</label><input id="wanVerifyUrl" class="inp" th:placeholder="#{ops.wan.url.placeholder}" autocomplete="off"/></div>
+        <div class="actions">
+            <button type="button" class="btn-wan" id="btnWanPipeline" th:text="#{ops.wan.btn.pipeline}">Pipeline</button>
+            <button type="button" class="btn-primary" id="btnWanSsh" th:text="#{ops.wan.btn.ssh}">SSH</button>
+            <button type="button" class="btn-muted" id="btnWanWeb" th:text="#{ops.wan.btn.web}">Web</button>
+        </div>
+    </div>
+</div>
+<div class="banner lan" th:text="#{ops.lan.banner}">LAN</div>
+<div class="grid2">
+    <div class="col" style="border-right:1px solid #30363d;">
+        <div class="layout">
+            <div class="panel-nb">
+                <h2 th:text="#{ops.panel.tree}">Tree</h2>
+                <div id="tree">
+                    <div class="tree-row"><span class="dot off" id="exeDot"></span><span th:text="#{ops.tree.exe}">EXE</span></div>
+                    <p class="hint" th:text="#{ops.tree.hint}">hint</p>
+                </div>
+            </div>
+            <div class="panel-nb">
+                <h2 th:text="#{ops.panel.command}">Cmd</h2>
+                <textarea id="cmdInput" class="cmd" th:placeholder="#{ops.cmd.placeholder}"></textarea>
+                <div class="actions">
+                    <button type="button" class="btn-primary" id="btnLanPipeline" th:text="#{ops.btn.lan_pipeline}">LAN 闭环</button>
+                    <button type="button" class="btn-primary" id="btnSsh" th:text="#{ops.btn.ssh_batch}">SSH</button>
+                    <button type="button" class="btn-muted" id="btnVerify" th:text="#{ops.btn.web_verify}">Verify</button>
+                </div>
+                <input id="lanVerifyUrl" class="inp" style="margin-top:0.4rem;width:100%;box-sizing:border-box;" th:placeholder="#{ops.lan.verify.placeholder}"/>
+            </div>
+            <div class="panel-nb">
+                <h2 th:text="#{ops.panel.log}">Log</h2>
+                <div id="sshLog"></div>
+                <h2 style="margin-top:0.5rem;" th:text="#{ops.panel.preview}">Preview</h2>
+                <div id="previewCard"><span class="hint" th:text="#{ops.preview.empty}">—</span></div>
+            </div>
+        </div>
+    </div>
+</div>
+<script th:inline="javascript">
+    window.opsConfig = {
+        licenseId: /*[[${licenseCode}]]*/ '',
+        labels: {
+            wsConnected: /*[[#{ops.ws.connected}]]*/ '',
+            wsDisconnected: /*[[#{ops.ws.disconnected}]]*/ '',
+            wsError: /*[[#{ops.ws.error}]]*/ ''
+        }
+    };
+</script>
+<script>
+(function () {
+    const cfg = window.opsConfig || {};
+    const licenseId = cfg.licenseId || '';
+    const labels = cfg.labels || {};
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const q = 'licenseId=' + encodeURIComponent(licenseId);
+    const url = proto + '//' + location.host + '/ops/ws/web?' + q;
+    const sshLog = document.getElementById('sshLog');
+    const previewCard = document.getElementById('previewCard');
+    const wsState = document.getElementById('wsState');
+    const exeDot = document.getElementById('exeDot');
+    const cmdInput = document.getElementById('cmdInput');
+    const lanVerifyUrlEl = document.getElementById('lanVerifyUrl');
+
+    function logLine(text, isErr) {
+        const t = document.createTextNode(text + '\n');
+        if (isErr) {
+            const s = document.createElement('span');
+            s.style.color = '#f85149';
+            s.appendChild(t);
+            sshLog.appendChild(s);
+        } else {
+            sshLog.appendChild(t);
+        }
+        sshLog.scrollTop = sshLog.scrollHeight;
+    }
+
+    function setPreviewB64(b64, mime) {
+        previewCard.innerHTML = '';
+        if (!b64) {
+            previewCard.appendChild(document.createElement('span')).textContent = '—';
+            return;
+        }
+        const img = document.createElement('img');
+        img.src = 'data:' + (mime || 'image/png') + ';base64,' + b64;
+        img.alt = 'preview';
+        previewCard.appendChild(img);
+    }
+
+    async function postJson(path, body) {
+        const r = await fetch(path, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        const data = await r.json().catch(function () { return { error: 'bad_json' }; });
+        if (!r.ok) {
+            throw new Error(data.message || data.error || ('HTTP ' + r.status));
+        }
+        return data;
+    }
+
+    function clearWanSecrets() {
+        var p = document.getElementById('wanPass');
+        if (p) { p.value = ''; }
+    }
+
+    document.getElementById('btnWanSsh').addEventListener('click', async function () {
+        var host = (document.getElementById('wanHost').value || '').trim();
+        var port = parseInt(document.getElementById('wanPort').value || '22', 10) || 22;
+        var user = (document.getElementById('wanUser').value || '').trim();
+        var pass = document.getElementById('wanPass').value || '';
+        var command = (document.getElementById('wanSshCmd').value || '').trim();
+        if (!host || !user || !command) { logLine('WAN SSH: host, user, command required', true); return; }
+        try {
+            logLine('[WAN] SSH → ' + host + ' …', false);
+            var res = await postJson('/manage/api/wan-ops/ssh', { host: host, port: port, username: user, password: pass, command: command });
+            logLine('exit=' + res.exitStatus + '\nstdout:\n' + (res.stdout || '') + '\nstderr:\n' + (res.stderr || ''), false);
+        } catch (e) {
+            logLine('[WAN SSH] ' + e.message, true);
+        } finally {
+            clearWanSecrets();
+        }
+    });
+
+    document.getElementById('btnWanWeb').addEventListener('click', async function () {
+        var u = (document.getElementById('wanVerifyUrl').value || '').trim();
+        if (!/^https?:\/\//i.test(u)) { logLine('WAN: need https URL', true); return; }
+        try {
+            logLine('[WAN] web_verify …', false);
+            var res = await postJson('/manage/api/wan-ops/web-verify', { url: u, timeoutMs: 45000 });
+            if (res.base64) { setPreviewB64(res.base64, res.mime || 'image/png'); }
+        } catch (e) {
+            logLine('[WAN web] ' + e.message, true);
+        }
+    });
+
+    document.getElementById('btnWanPipeline').addEventListener('click', async function () {
+        var host = (document.getElementById('wanHost').value || '').trim();
+        var port = parseInt(document.getElementById('wanPort').value || '22', 10) || 22;
+        var user = (document.getElementById('wanUser').value || '').trim();
+        var pass = document.getElementById('wanPass').value || '';
+        var command = (document.getElementById('wanSshCmd').value || '').trim();
+        var verifyUrl = (document.getElementById('wanVerifyUrl').value || '').trim();
+        if (!host || !user || !command) { logLine('WAN pipeline: host, user, ssh command required', true); return; }
+        if (!verifyUrl || !/^https?:\/\//i.test(verifyUrl)) { logLine('WAN pipeline: https verify URL required', true); return; }
+        try {
+            logLine('[WAN] pipeline (SSH + browser) …', false);
+            var res = await postJson('/manage/api/wan-ops/pipeline', {
+                host: host, port: port, username: user, password: pass,
+                sshCommand: command, verifyUrl: verifyUrl, verifyTimeoutMs: 45000
+            });
+            var ssh = res.ssh || {};
+            logLine('[WAN] SSH exit=' + ssh.exitStatus + '\n' + (ssh.stdout || '') + '\n' + (ssh.stderr || ''), false);
+            var wv = res.webVerify || {};
+            if (wv.base64) { setPreviewB64(wv.base64, wv.mime || 'image/png'); }
+            logLine('[WAN] pipeline ok=' + res.ok, !res.ok);
+        } catch (e) {
+            logLine('[WAN pipeline] ' + e.message, true);
+        } finally {
+            clearWanSecrets();
+        }
+    });
+
+    let ws;
+    function connect() {
+        ws = new WebSocket(url);
+        ws.onopen = function () {
+            wsState.textContent = labels.wsConnected || 'Connected';
+            wsState.className = 'ws ok';
+        };
+        ws.onclose = function () {
+            wsState.textContent = labels.wsDisconnected || 'Disconnected';
+            wsState.className = 'ws err';
+            exeDot.className = 'dot off';
+            window.setTimeout(connect, 4000);
+        };
+        ws.onerror = function () {
+            wsState.textContent = labels.wsError || 'Error';
+            wsState.className = 'ws err';
+        };
+        ws.onmessage = function (ev) {
+            var data;
+            try { data = JSON.parse(ev.data); } catch (e) { logLine(ev.data, false); return; }
+            var t = data.type;
+            if (t === 'client_online') {
+                exeDot.className = data.online ? 'dot on' : 'dot off';
+                return;
+            }
+            if (t === 'progress' || t === 'log') { logLine(data.text || data.chunk || '', false); return; }
+            if (t === 'result') { logLine(data.text || '', false); return; }
+            if (t === 'screenshot' && data.base64) { setPreviewB64(data.base64, data.mime || 'image/png'); return; }
+            if (t === 'error') { logLine(data.message || 'error', true); return; }
+            logLine(ev.data, false);
+        };
+    }
+    connect();
+
+    function sendExe(obj) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) { logLine('WebSocket not ready (EXE offline?)', true); return; }
+        var rid = 'r-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+        obj.requestId = rid;
+        obj.licenseId = licenseId;
+        ws.send(JSON.stringify(obj));
+    }
+
+    document.getElementById('btnSsh').addEventListener('click', function () {
+        var command = (cmdInput.value || '').trim();
+        if (!command) { return; }
+        sendExe({ type: 'remote_exec', tool: 'exec_ssh_batch', command: command });
+    });
+    document.getElementById('btnVerify').addEventListener('click', function () {
+        var u = (cmdInput.value || '').trim();
+        if (!u || !/^https?:\/\//i.test(u)) { logLine('URL (https://...) in command box, or use LAN verify field', true); return; }
+        sendExe({ type: 'remote_exec', tool: 'web_verify', url: u });
+    });
+    document.getElementById('btnLanPipeline').addEventListener('click', function () {
+        var command = (cmdInput.value || '').trim();
+        var u = (lanVerifyUrlEl.value || '').trim();
+        if (!command) { logLine('LAN pipeline: enter SSH command in box', true); return; }
+        if (!u || !/^https?:\/\//i.test(u)) { logLine('LAN pipeline: enter https URL in lower field', true); return; }
+        sendExe({ type: 'remote_exec', tool: 'lan_ops_auto_pipeline', command: command, verify_url: u });
+    });
+})();
+</script>
+</body>
+</html>

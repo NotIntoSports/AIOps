@@ -30,8 +30,21 @@
 ### 对话与工具
 
 - **`/v1/chat`**：`messages` 为 OpenAI 格式 JSON（含 `tool_calls` / `tool` 轮询）。
-- **`ssh_execute`**：`paramiko`，stderr 与 stdout 一并拼入返回文本。
+- **集群上下文**：客户端在每次 POST 前构造 **`_messages_for_chat_api()`**，在 `chat_messages` 前插入 **两条** **`role: system`**：① 集群 SSH 行摘要（别名、host:port、用户、enabled、online；**不含密码**），并提示模型对「测试连接」类请求直接调用 **`ssh_execute` / `exec_ssh_batch`**；② **`chat.context.verify`**（运维约定、退出码校验、**`ops_log.md`** 摘要）。
+- **`ssh_execute` / `exec_ssh_batch`**：`paramiko`。**对话工具链**（`_run_chat_tool_loop`）传入 **`stream_cb`** 时：`exec_command(..., get_pty=True)`，循环 **`channel.recv()`** 边读边 **`uiq.put(("ssh_stream", chunk))`**；左栏 **`ScrolledText`**（Notebook「SSH 实时」页）主线程追加。无回调时仍 **`stdout.read()`/`stderr.read()`** 一次性返回（MCP 等路径）。**`run_ssh_batch_on_rows`** 在流式模式下按主机**串行**执行并带主机头；非流式仍 **ThreadPoolExecutor** 并行。
+- **`ops_log.md`**：工具执行成功后 **`_append_ops_md`** 将工具名、参数 JSON、输出（截断）追加到 **`local_vault.aiops_dir() / "ops_log.md"`**（UTF-8）。
 - **`runtime_exec`**：`runtime_env.runtime_exec_local`，按需 **`ensure_artifact_on_demand`**，在 `.runtime/{artifact_id}/` 下 **`cmd /c`**（Windows）执行。
+
+### 服务器资产同步（控端数据库）
+
+- **实体**：`ServerAsset`（`server_assets` 表）多对一关联 **`AuthCode`**；字段 **alias / ip / port / username**；**不存密码**（实体注释与安全红线）。
+- **REST**：`ServerAssetApiController` — **`POST /api/assets/list`**、`POST /api/assets`、`PUT /api/assets/{id}`、`DELETE /api/assets/{id}`；请求体含 **`licenseId` + `mac`**，经 **`AuthCodeService.requireUsable`** 鉴权。
+- **客户端**：**`server_assets_api.py`** 封装 list/create/delete；**登录成功**后后台线程 **拉取** 清单，经队列 **`merge_assets`** 合并到 **集群 UI**（按 host+port+user 去重并写入 **`_server_asset_id`**）；用户 **添加** 集群行后 **`create_asset`**；**删除** 行且存在 **`_server_asset_id`** 时 **`delete_asset`**。SSH 密码仍只写入 **`local_vault`**。
+
+### MCP（FastMCP）
+
+- **`FastMCP("OpsPro-Agent")`**：工具含 **`exec_ssh_batch`**、**`cluster-exec`**、**`list-servers`**、**`test-servers`**、**`probe-server`**、**`ssh_execute`**、**`web_verify`** 等；均先 **`_validate_mcp_auth_code`**（`/heartbeat`）。
+- **传输**：GUI 启动时 **`mcp.run(transport="sse", host=AIOPS_MCP_BIND, port=…)`**，默认 **`AIOPS_MCP_BIND=0.0.0.0`**（全网卡监听），**`AIOPS_MCP_PORT`** 默认 **8765**；界面展示的 MCP URL 为 **`http://{get_local_ip()}:{port}/sse`**（非 127.0.0.1）。环境变量 **`AIOPS_MCP_SSE`**；**`AIOPS_MCP_STDIO=1`** 时仅 stdio 模式运行 MCP（无 GUI 主循环）。
 
 ### UI 线程模型
 
@@ -55,7 +68,7 @@
 
 ### Token 审计
 
-- 解析响应 **`usage`**，将 **`total_tokens`**（及兜底逻辑）累加到 **`AuthCode.usedTokens`**；剩余额度参与 **`/auth`/心跳/对话** 返回值。
+- 解析响应 **`usage`**，将 **`total_tokens`**（及兜底逻辑）累加到 **`AuthCode.usedTokens`**，并同步累加 **`AuthCode.lifetimeUsedTokens`**（**「重置消耗」** 只将 **`usedTokens`** 置 0，**不**清零 **`lifetimeUsedTokens`**）；剩余额度参与 **`/auth`/心跳/对话** 返回值。
 - **额度用尽**：**`recordUsage`** 在 **`usedTokens` 达到 `totalQuota`** 时将状态置为 **`QUOTA_EXHAUSTED`**（未人工作废时），**`heartbeat`** 在已用尽时也会同步该状态；**`/auth`** 对 **`QUOTA_EXHAUSTED`** 与 **`isQuotaExhausted`** 返回 **`quota_exhausted`**，**`requireUsable`** 拒绝对话/视觉。
 - **授权码期限**：**`generateEncodedAuthPack(totalQuota, validityHours)`** 将 **`expiryDate`** 设为 **`Instant.now().plusHours(h)`**（**1～max**，默认 **6h**，**max** 默认 **24h**，提交时由 `ManageConsoleController` 与 **`AuthCodeService`** 两侧钳制）。
 
@@ -78,6 +91,18 @@
 ### 管理台 UI（授权码 / 厂商）
 
 - **授权码页**：**Token 总额度** + **有效时长（小时）**；说明文案随语言切换。
+- **授权码一键复制**：两处复制入口
+  - 「新生成的授权码」卡片：直接复制 `generatedPack` 文本框内容。
+  - 列表行按钮：复制 `Base64(baseUrl|licenseUuid)`（由后端 `AuthCodeService.encodeAuthPack` 生成，不在 Thymeleaf 中直接调用 `java.util.Base64`）。
+- **实时状态刷新**（无需手动 F5）：
+  - 新增接口 **`GET /manage/auth-codes/live`**（`ManageConsoleController.liveAuthCodes`），返回 `rows[]`（含 **`lifetimeUsedTokens`**、**`createdAtText`** 等；在线判定与 `OpsConsoleController` 一致）。
+  - `index.html` 端每 **5 秒** `fetch('/manage/auth-codes/live')`，仅重绘 `tbody#codesTableBody`，不整页重载，减少对表单输入影响。
+  - 轮询保护：`refreshInFlight` 防并发请求，`document.visibilityState !== 'visible'` 时跳过刷新，页面显示“自动刷新状态”文案（更新中/已更新/失败重试）。
+  - 行内「作废 / 重置消耗」确认逻辑改为事件委托，确保动态重绘后仍生效。
+  - **中控台**链接仅 **`online=true`**（心跳 **90s** 内）可点；离线为灰色 **`span`**；`GET /ops/console/{code}` 服务端同样校验在线，防直连 URL。
+  - **详情**弹窗：**累计消耗**（`lifetime_used_tokens`，**重置消耗**不清零）、**创建时间**；**`AuthCodeLifetimeBackfill`** 启动时若旧库 `lifetime_used_tokens` 为 0 且 `used_tokens>0` 则对齐一次。
+  - **SQLite 升级**：若 Hibernate `add column not null` 失败（旧版 SQLite），需手工执行  
+    `ALTER TABLE auth_codes ADD COLUMN lifetime_used_tokens INTEGER NOT NULL DEFAULT 0;`
 - **厂商页**：**Base URL** 下拉 + 可编辑文本框；文案中英切换。
 
 ### 国际化（客户端）
@@ -87,7 +112,7 @@
 ### 安全与路由
 
 - **`ManageAuthFilter`**：仅 **`/manage/**`** 需 **`ADMIN_USER` + `ADMIN_PASS`**（或 `aiops.manage.username` / `aiops.manage.password`）；浏览器 Session；或 **`Authorization: Basic`** / **`X-Admin-User` + `X-Admin-Password`**。
-- **公开 API**：**`/auth`**、**`/heartbeat`**、**`/v1/*`**、**`/api/sys/*`**（manifest / 流式下载）不走管理台登录。
+- **公开 API**：**`/auth`**、**`/heartbeat`**、**`/v1/*`**、**`/api/sys/*`**（manifest / 流式下载）、**`/api/assets/**`** 不走管理台登录（由 **`licenseId` + MAC** 与授权状态校验）。
 
 ### 运行时下发
 
@@ -108,9 +133,73 @@
 ## 变更轨迹（简要）
 
 - 早期：内存授权 + 单 Key 中继（已移除）。
-- 当前：SQLite **`AuthCode` / `AiProvider`**、Base64 授权包、多厂商 Failover、Thymeleaf、`/api/sys` 流式下发、**`runtime_env`** 预检。
+- 当前：SQLite **`AuthCode` / `AiProvider` / `ServerAsset`**、Base64 授权包、多厂商 Failover、Thymeleaf、`/api/sys` 流式下发、**`runtime_env`** 预检。
+- 客户端：**`/api/assets`** 与授权码绑定同步集群元数据；**`/v1/chat`** 注入集群 system 摘要；**MCP SSE** 与本机工具链；**JDK 17** 编译 Spring Boot 3（**`JAVA_HOME` 须 JDK 17+**）。
+- 管理端体验：授权码列表新增**一键复制授权码**与**5 秒自动刷新设备状态**（接口：`/manage/auth-codes/live`）；**控制台仅在线可进**、**详情/累计消耗**、**`lifetime_used_tokens`** 与 SQLite 迁移注意。
+- 客户端：左栏 **SSH 实时 / 截图** Notebook；**SSH 流式**；**`ops_log.md`**；**登录后隐藏授权行**、**连接信息条**（本机 IP + 集群摘要，**不展示控端 URL**）、**对话中断/回车发送/附图拖拽与选择**、**PTY 键盘输入回传**、**SFTP 传送文件**；MCP **绑定 0.0.0.0**、展示 **本机局域网 IP**。
 - 管理端 i18n：显式 **`ReloadableResourceBundleMessageSource`** + **`messages.properties`** 回退，UTF-8 全链路。
 - 嵌入基址：未配置 **`AIOPS_PUBLIC_BASE_URL`** 时按 **本机局域网 IPv4 + 端口** 自动生成（**`PublicBaseUrlService`** / **`LocalIpv4Address`**）。
+- **2026-03-30（wcy）**：完整按文件说明见下方 **「2026-03-30 变更归档」**；**.gitignore** 排除管理端 `*.log` 与 **`client_exe/.aiops/`**。
+
+---
+
+## 2026-03-30 变更归档（提交人：wcy）
+
+### 总览
+
+- **管理端（admin_server）**：双控 **中控台** `GET /ops/console/{licenseUuid}`（`OpsConsoleController` + `templates/ops/console.html`）、**WebSocket 中继**（`ops/*` 与浏览器/客户端会话）；**公网/WAN 能力**（`wan/*`：`WanOpsService`、`WanSshService`、`WanPlaywrightService` 及 REST：`WanMcpController`、`WanOpsApiController`）；授权码 **累计消耗** `lifetime_used_tokens`、启动回填 **`AuthCodeLifetimeBackfill`**；管理页 **实时刷新**、**详情弹窗**、**ManagePrincipalVerifier** 等会话校验增强；**资产同步 DTO** `AssetSyncItem`；**`MultiProviderRelayService`** 等与对话/视觉中继相关调整。
+- **客户端（client_exe）**：SSH 流式 **PTY 下支持键盘输入**（`_ACTIVE_SSH_STDIN_QUEUE` + `_drain_ssh_stdin_to_channel`，左侧「SSH 实时」可交互 sudo 密码等）；**SFTP 上传**（`_sftp_put_impl`、传送文件按钮）；**中断对话** 关闭 `_ACTIVE_SSH_CLIENT`；**连接栏不展示控端 IP**；**`server_assets_api.py`** 与 **`local_vault`** 集群密码/资产协同；**`ui_i18n`** 增补 SFTP/中断等文案；**`AI_Ops_Pro_v2.2.spec`**、**`install_playwright_env.ps1` / `.sh`** 脚本；移除旧 **`dist/AI_Ops_Pro_v2.1.exe`** 二进制（改用新 spec 重打）。
+- **仓库**：**`.gitignore`** 忽略 `admin_server/*.log` 与 **`client_exe/.aiops/`**（本地盐与 `ops_log.md` 等）。
+
+### 按文件说明
+
+| 文件 | 更新内容 |
+|------|----------|
+| **README.md** | 与当前功能对齐的说明更新（含 SSH 交互、资产、中控台等表述）。 |
+| **README_EN.md** | 英文版项目说明（与中文版并列）。 |
+| **DEVELOPMENT_LOG.md** | 本技术档案及本变更归档。 |
+| **.gitignore** | 忽略管理端 `*.log`、客户端 `client_exe/.aiops/`。 |
+| **admin_server/pom.xml** | Maven 依赖/插件调整（与 Spring Boot 3、WebSocket、Playwright 等一致）。 |
+| **AiOpsProperties.java** | 新增/扩展配置项（公网基址、运维/WAN、时限等绑定）。 |
+| **AssetUpsertRequest.java** | 资产创建/更新请求体字段。 |
+| **AssetSyncItem.java**（新） | 资产同步条目 DTO。 |
+| **ServerAssetDto.java** | 资产 API 返回字段。 |
+| **AuthCode.java** | 授权码实体（含 `lifetimeUsedTokens` 等）。 |
+| **ServerAsset.java** | 服务器资产实体字段。 |
+| **ServerAssetRepository.java** | 资产查询方法。 |
+| **AuthCodeService.java** | 授权码生成、编码包、额度与期限、`lifetime` 相关逻辑。 |
+| **AuthCodeLifetimeBackfill.java**（新） | 启动时旧库 `lifetime_used_tokens` 与 `used_tokens` 一次性对齐。 |
+| **MultiProviderRelayService.java** | 多厂商 `/v1/chat`、vision Failover 与工具注入。 |
+| **ServerAssetService.java** | 资产业务与同步。 |
+| **ManageConsoleController.java** | 管理台页面、`/manage/auth-codes/live` 等接口。 |
+| **ManagePrincipalVerifier.java**（新） | 管理端会话主体校验辅助。 |
+| **ServerAssetApiController.java** | `/api/assets` REST。 |
+| **OpsConsoleController.java**（新） | 中控台页面映射，在线校验后渲染 `ops/console`。 |
+| **WanMcpController.java**（新） | WAN 侧 MCP 调用入口。 |
+| **WanOpsApiController.java**（新） | WAN 侧 SSH/流水线/截图等 API。 |
+| **ops/OpsWebSocketConfig.java**（新） | WebSocket 注册与 STOMP/原生 WS 配置。 |
+| **ops/OpsWebSocketHandshakeInterceptor.java**（新） | 握手鉴权/属性注入。 |
+| **ops/OpsRelayWebSocketHandler.java**（新） | 中继消息处理。 |
+| **ops/OpsRelaySessionHub.java**（新） | 会话注册与广播/点对点。 |
+| **wan/PublicInetAddresses.java**（新） | 公网地址相关工具。 |
+| **wan/WanSecretUtil.java**（新） | 临时凭据处理（不落库）。 |
+| **wan/WanSshResult.java**（新） | SSH 执行结果封装。 |
+| **wan/WanSshService.java**（新） | 管理端 JVM 内 SSH 执行。 |
+| **wan/WanPlaywrightService.java**（新） | 管理端侧 Playwright/截图（若启用）。 |
+| **wan/WanOpsService.java**（新） | WAN 运维门面（SSH + 可选截图流水线）。 |
+| **wan/dto/*.java**（新） | WAN API 请求体 DTO。 |
+| **application.properties** | 端口、编码、业务开关与 `aiops.*` 配置。 |
+| **messages.properties** / **messages_zh_CN.properties** / **messages_en.properties** | 管理端 i18n 文案。 |
+| **templates/manage/index.html** | 授权码列表、自动刷新、中控台链接、详情弹窗等前端。 |
+| **templates/ops/console.html**（新） | 中控台页面模板。 |
+| **client_exe/AI_Ops_Client_v1.0.py** | 主程序：SSH 流式 PTY 输入队列、SFTP、中断、连接栏、对话工具链、MCP 等。 |
+| **client_exe/ui_i18n.py** | 中英字符串表（含 SFTP、中断等）。 |
+| **client_exe/local_vault.py** | 本地 vault 与集群密码读写。 |
+| **client_exe/server_assets_api.py**（新） | 控端 `/api/assets` HTTP 封装。 |
+| **client_exe/requirements.txt** | Python 依赖版本。 |
+| **client_exe/AI_Ops_Pro_v2.2.spec**（新） | PyInstaller 2.2 打包规格。 |
+| **client_exe/install_playwright_env.ps1** / **.sh**（新） | Playwright 环境安装脚本。 |
+| **client_exe/dist/AI_Ops_Pro_v2.1.exe** | **删除**（旧版单文件产物，避免仓库内二进制过期；请用 v2.2 spec 本地重打）。 |
 
 ---
 

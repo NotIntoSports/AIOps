@@ -15,4 +15,6 @@ public class ServerAssetDto {
     private String ip;
     private int port;
     private String username;
+    /** Decrypted password for same client (licenseId+MAC) sync only; never log. */
+    private String password;
 }

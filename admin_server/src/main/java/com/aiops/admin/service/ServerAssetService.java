@@ -1,5 +1,6 @@
 package com.aiops.admin.service;
 
+import com.aiops.admin.dto.AssetSyncItem;
 import com.aiops.admin.dto.ServerAssetDto;
 import com.aiops.admin.entity.AuthCode;
 import com.aiops.admin.entity.ServerAsset;

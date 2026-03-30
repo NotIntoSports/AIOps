@@ -1,7 +1,8 @@
 # PyInstaller 单文件打包（勿在源码中写入任何云端 API Key）:
-# pyinstaller --onefile --noconsole --name "AI_Ops_Pro_v2.1" --collect-all fastmcp ^
-#   --hidden-import runtime_env --hidden-import local_vault --hidden-import cryptography ^
-#   --hidden-import ui_i18n --hidden-import playwright.sync_api --add-data "cleaner.py;." AI_Ops_Client_v1.0.py
+# pyinstaller --onefile --noconsole --name "AI_Ops_Pro_v2.2" --collect-all fastmcp ^
+#   --hidden-import runtime_env --hidden-import local_vault --hidden-import server_assets_api --hidden-import cryptography ^
+#   --hidden-import ui_i18n --hidden-import windnd --hidden-import playwright.sync_api --hidden-import websocket ^
+#   --hidden-import websocket_client --add-data "cleaner.py;." AI_Ops_Client_v1.0.py
 # Linux/macOS 将 --add-data "cleaner.py:." 分隔符改为冒号
 """
 AI-Ops Pro 客户端 Phase 2 — 授权码内嵌 BASE_URL、SQLite 控端对齐、MCP/SSH、心跳自毁。
@@ -9,8 +10,10 @@ AI-Ops Pro 客户端 Phase 2 — 授权码内嵌 BASE_URL、SQLite 控端对齐�
 from __future__ import annotations
 
 import base64
+import gc
 import io
 import json
+import os
 import platform
 import queue
 import socket
@@ -19,21 +22,56 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Tuple
+from typing import Any, Callable, Tuple
 
 import requests
 from PIL import Image, ImageGrab
 
 import local_vault as lv
 import runtime_env as ren
+import server_assets_api as sa
 import ui_i18n as uil
+
+try:
+    import websocket
+except ImportError:  # pragma: no cover
+    websocket = None  # type: ignore
 
 try:
     import paramiko
 except ImportError:
     paramiko = None  # type: ignore
 
-CLIENT_VERSION = "2.1"
+CLIENT_VERSION = "2.2"
+
+# 对话工具链中正在执行的 SSH，用于「中断」时强制 close 以跳出 sudo 等阻塞
+_ACTIVE_SSH_CLIENT: Any = None
+# 流式 SSH（PTY）时 GUI 将按键写入此队列，工作线程写入 channel.stdin
+_ACTIVE_SSH_STDIN_QUEUE: queue.Queue | None = None
+
+
+def _drain_ssh_stdin_to_channel(ch: Any, q: queue.Queue) -> None:
+    """将用户在终端框中输入的字节发往远端 PTY（含 sudo 密码等）。"""
+    try:
+        while ch.send_ready():
+            try:
+                b = q.get_nowait()
+            except queue.Empty:
+                return
+            while b:
+                if not ch.send_ready():
+                    q.put(b)
+                    return
+                try:
+                    n = ch.send(b)
+                except Exception:
+                    return
+                if n <= 0:
+                    q.put(b)
+                    return
+                b = b[n:]
+    except Exception:
+        return
 
 
 def decode_auth_pack(packed: str, locale: str | None = None) -> Tuple[str, str]:
@@ -85,7 +123,10 @@ def _ssh_execute_impl(
     command: str,
     port: int = 22,
     password: str = "",
+    stream_cb: Callable[[str], None] | None = None,
+    abort_event: threading.Event | None = None,
 ) -> str:
+    global _ACTIVE_SSH_CLIENT, _ACTIVE_SSH_STDIN_QUEUE
     if paramiko is None:
         return "[ssh error] paramiko is not installed."
     client = paramiko.SSHClient()
@@ -101,12 +142,49 @@ def _ssh_execute_impl(
         if password:
             kwargs["password"] = password
         client.connect(**kwargs)
-        _stdin, stdout, stderr = client.exec_command(command, get_pty=False)
-        out_b = stdout.read()
-        err_b = stderr.read()
-        exit_code = stdout.channel.recv_exit_status()
-        out = out_b.decode(errors="replace").strip()
-        err = err_b.decode(errors="replace").strip()
+        _ACTIVE_SSH_CLIENT = client
+        if abort_event and abort_event.is_set():
+            return "[ssh] aborted"
+        _stdin_q: queue.Queue | None = None
+        if stream_cb is not None:
+            _stdin_q = queue.Queue()
+            _ACTIVE_SSH_STDIN_QUEUE = _stdin_q
+        use_pty = stream_cb is not None
+        _stdin, stdout, stderr = client.exec_command(command, get_pty=use_pty)
+        if stream_cb is not None:
+            out_chunks: list[str] = []
+            ch = stdout.channel
+            while not ch.exit_status_ready():
+                if abort_event and abort_event.is_set():
+                    stream_cb("\n[aborted]\n")
+                    return "[ssh] aborted (user interrupt)"
+                if _stdin_q is not None:
+                    _drain_ssh_stdin_to_channel(ch, _stdin_q)
+                if ch.recv_ready():
+                    data = ch.recv(8192)
+                    if data:
+                        text = data.decode(errors="replace")
+                        out_chunks.append(text)
+                        stream_cb(text)
+                else:
+                    time.sleep(0.03)
+            if _stdin_q is not None:
+                _drain_ssh_stdin_to_channel(ch, _stdin_q)
+            while ch.recv_ready():
+                data = ch.recv(8192)
+                if data:
+                    text = data.decode(errors="replace")
+                    out_chunks.append(text)
+                    stream_cb(text)
+            exit_code = ch.recv_exit_status()
+            out = "".join(out_chunks).strip()
+            err = ""
+        else:
+            out_b = stdout.read()
+            err_b = stderr.read()
+            exit_code = stdout.channel.recv_exit_status()
+            out = out_b.decode(errors="replace").strip()
+            err = err_b.decode(errors="replace").strip()
         parts = []
         if out:
             parts.append("stdout:\n" + out)
@@ -117,12 +195,159 @@ def _ssh_execute_impl(
         parts.append(f"exit_code: {exit_code}")
         return "\n\n".join(parts)
     except Exception as e:
+        if "aborted" in str(e).lower() or "closed" in str(e).lower():
+            return "[ssh] aborted (connection closed)"
+        if paramiko is not None and isinstance(e, paramiko.AuthenticationException):
+            loc = uil.load_ui_locale()
+            return f"[ssh] {uil.t(loc, 'cluster.ssh.auth_bad')}"
         return f"[ssh exception] {type(e).__name__}: {e}"
+    finally:
+        _ACTIVE_SSH_STDIN_QUEUE = None
+        _ACTIVE_SSH_CLIENT = None
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def _sftp_put_impl(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    local_path: str,
+    remote_path: str,
+) -> str:
+    if paramiko is None:
+        return "[sftp] paramiko is not installed."
+    t = paramiko.Transport((host, int(port)))
+    try:
+        t.connect(username=username, password=password)
+        sftp = paramiko.SFTPClient.from_transport(t)
+        if sftp is None:
+            return "[sftp] no sftp channel"
+        try:
+            sftp.put(local_path, remote_path)
+        finally:
+            sftp.close()
+        return f"SFTP OK: {local_path} -> {remote_path}"
+    except Exception as e:
+        return f"[sftp] {type(e).__name__}: {e}"
+    finally:
+        try:
+            t.close()
+        except Exception:
+            pass
+
+
+def tcp_probe(host: str, port: int, timeout: float = 3.0) -> bool:
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect((host, int(port)))
+        sock.close()
+        return True
+    except OSError:
+        return False
+
+
+def cluster_ssh_probe(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    locale: str,
+) -> tuple[bool, str, bool]:
+    """
+    Returns (online, tooltip_text, should_log_auth_failure).
+    online=True means TCP reachable and (no password saved → TCP-only OK) or SSH auth OK.
+    """
+    loc = "en" if (locale or "").lower().startswith("en") else "zh"
+    if not tcp_probe(host, port):
+        return False, uil.t(loc, "cluster.probe.tcp_fail", host=host, port=port), False
+    if paramiko is None:
+        return False, uil.t(loc, "cluster.probe.no_paramiko"), False
+    pw = (password or "").strip()
+    if not pw:
+        return True, uil.t(loc, "cluster.probe.no_password_online"), False
+
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        kwargs: dict[str, Any] = {
+            "hostname": host,
+            "port": int(port),
+            "username": username,
+            "timeout": 12,
+            "banner_timeout": 12,
+            "password": pw,
+        }
+        client.connect(**kwargs)
+        return True, uil.t(loc, "cluster.probe.online"), False
+    except paramiko.AuthenticationException:
+        return False, uil.t(loc, "cluster.probe.auth_bad"), True
+    except Exception as e:
+        return False, uil.t(loc, "cluster.probe.ssh_err", err=f"{type(e).__name__}: {e}"), False
     finally:
         try:
             client.close()
         except Exception:
             pass
+
+
+def effective_cluster_password(row: dict[str, Any]) -> str:
+    host = str(row.get("host", ""))
+    port = int(row.get("port", 22) or 22)
+    user = str(row.get("username", ""))
+    v = lv.get_cluster_password(host, port, user)
+    if v:
+        return v
+    return str(row.get("password", "") or "")
+
+
+def run_ssh_batch_on_rows(
+    rows: list[dict[str, Any]],
+    command: str,
+    stream_cb: Callable[[str], None] | None = None,
+    abort_event: threading.Event | None = None,
+) -> str:
+    """Concurrent SSH on the given row dicts (alias/host/port/username/password)."""
+    cmd = (command or "").strip()
+    if not cmd:
+        return "[exec_ssh_batch] command 为空"
+
+    def run_one(row: dict[str, Any]) -> str:
+        alias = str(row.get("alias", ""))
+        host = str(row.get("host", ""))
+        user = str(row.get("username", ""))
+        port = int(row.get("port", 22) or 22)
+        pw = effective_cluster_password(row)
+        if abort_event and abort_event.is_set():
+            return f"=== {alias} ===\n[aborted]"
+        if stream_cb is not None:
+            stream_cb(f"\n\n{'='*48}\n# {alias}  {user}@{host}:{port}\n$ {cmd}\n{'='*48}\n")
+        out = _ssh_execute_impl(host, user, cmd, port, pw, stream_cb=stream_cb, abort_event=abort_event)
+        return f"=== {alias} ({host}:{port}) {user} ===\n{out}"
+
+    if stream_cb is not None:
+        lines: list[str] = []
+        for r in rows:
+            if abort_event and abort_event.is_set():
+                lines.append("[exec_ssh_batch aborted]")
+                break
+            lines.append(run_one(r))
+        return "\n\n".join(lines)
+
+    max_workers = min(32, max(1, len(rows)))
+    lines: list[str] = []
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futs = [pool.submit(run_one, r) for r in rows]
+        for f in as_completed(futs):
+            try:
+                lines.append(f.result())
+            except Exception as e:
+                lines.append(f"[thread] {type(e).__name__}: {e}")
+    return "\n\n".join(lines)
 
 
 def _validate_mcp_auth_code(auth_code: str) -> tuple[bool, str]:
@@ -171,6 +396,113 @@ try:
 except ImportError:  # pragma: no cover
     sync_playwright = None  # type: ignore
 
+
+def web_verify_capture_b64(
+    url: str,
+    wait_until: str = "load",
+    timeout_ms: int = 30000,
+    full_page: bool = False,
+) -> str:
+    """PNG screenshot as base64, or an error string starting with ``[web_verify]``."""
+    if sync_playwright is None:
+        return "[web_verify] playwright 未安装（pip install playwright && playwright install chromium）"
+    browser = None
+    context = None
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1280, "height": 720})
+            try:
+                page = context.new_page()
+                page.goto(url, wait_until=wait_until, timeout=int(timeout_ms))
+                png = page.screenshot(full_page=bool(full_page), type="png")
+                return base64.b64encode(png).decode("ascii")
+            finally:
+                if context is not None:
+                    context.close()
+                if browser is not None:
+                    browser.close()
+    except Exception as e:
+        return f"[web_verify] {type(e).__name__}: {e}"
+
+
+def mcp_cluster_test_servers_json(auth_code: str) -> str:
+    """与 MCP 工具 test-servers 相同：对已勾选且在线的集群主机跑 hostname/uptime。"""
+    ok, err = _validate_mcp_auth_code(auth_code)
+    if not ok:
+        return json.dumps({"ok": False, "auth": err}, ensure_ascii=False)
+    app = _MCP_APP_INSTANCE
+    if app is None:
+        return json.dumps({"ok": False, "error": "gui_not_running"}, ensure_ascii=False)
+    rows = app._rows_for_ssh_batch()
+    if not rows:
+        return json.dumps(
+            {
+                "ok": False,
+                "error": "no_enabled_online_hosts",
+                "hint": "勾选主机且绿灯后再试；或检查 SSH 账号密码。",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    cmd = "echo -n 'hostname='; hostname 2>/dev/null; echo '---'; uptime 2>/dev/null || true"
+    out = run_ssh_batch_on_rows(rows, cmd)
+    return json.dumps({"ok": True, "command": cmd, "output": out}, ensure_ascii=False, indent=2)
+
+
+def mcp_probe_server_json(
+    auth_code: str,
+    host: str,
+    port: int,
+    username: str,
+    password: str = "",
+    locale: str | None = None,
+) -> str:
+    """与 MCP 工具 probe-server 相同：单主机 TCP+SSH 探测结果 JSON。"""
+    ok, err = _validate_mcp_auth_code(auth_code)
+    if not ok:
+        return json.dumps({"ok": False, "auth": err}, ensure_ascii=False)
+    loc = locale or uil.load_ui_locale()
+    online, tip, auth_bad = cluster_ssh_probe(host, int(port), username, password, loc)
+    return json.dumps(
+        {"ok": True, "online": online, "detail": tip, "auth_failure": auth_bad},
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+def mcp_exec_cluster_batch(auth_code: str, command: str) -> str:
+    """与 MCP 工具 exec_ssh_batch / cluster-exec 相同：多机并发执行一条命令。"""
+    ok, err = _validate_mcp_auth_code(auth_code)
+    if not ok:
+        return f"[auth] {err}"
+    app = _MCP_APP_INSTANCE
+    if app is None:
+        return "[exec_ssh_batch] 客户端 GUI 未运行，无法读取集群列表"
+    rows = app._rows_for_ssh_batch()
+    if not rows:
+        return (
+            "[exec_ssh_batch] 没有可执行的主机：请勾选「启用」且等待状态灯为绿色（在线）。"
+            "离线或未勾选的主机会被跳过。"
+        )
+    return run_ssh_batch_on_rows(rows, command)
+
+
+def mcp_ssh_execute_single(
+    auth_code: str,
+    host: str,
+    username: str,
+    command: str,
+    port: int = 22,
+    password: str = "",
+) -> str:
+    """单主机 SSH：经 MCP 鉴权后再执行（与 ssh_execute 工具一致）。"""
+    ok, err = _validate_mcp_auth_code(auth_code)
+    if not ok:
+        return f"[auth] {err}"
+    return _ssh_execute_impl(host, username, command, port, password)
+
+
 try:
     from fastmcp import FastMCP
 
@@ -179,6 +511,19 @@ try:
     def _mcp_auth_error(auth_code: str) -> str | None:
         ok, err = _validate_mcp_auth_code(auth_code)
         return None if ok else (err or "授权无效")
+
+    def _mcp_ssh_execute_one(
+        auth_code: str,
+        host: str,
+        username: str,
+        command: str,
+        port: int = 22,
+        password: str = "",
+    ) -> str:
+        bad = _mcp_auth_error(auth_code)
+        if bad:
+            return f"[auth] {bad}"
+        return _ssh_execute_impl(host, username, command, port, password)
 
     @mcp.tool()
     def ssh_execute(
@@ -190,10 +535,87 @@ try:
         password: str = "",
     ) -> str:
         """Execute a shell command on a remote host via SSH. Stderr is always included for AI diagnosis."""
+        return _mcp_ssh_execute_one(auth_code, host, username, command, port, password)
+
+    @mcp.tool()
+    def execute_command(
+        auth_code: str,
+        host: str,
+        username: str,
+        command: str,
+        port: int = 22,
+        password: str = "",
+    ) -> str:
+        """Same as ssh_execute (single-host SSH exec)."""
+        return _mcp_ssh_execute_one(auth_code, host, username, command, port, password)
+
+    @mcp.tool(name="execute-command")
+    def execute_command_hyphen(
+        auth_code: str,
+        host: str,
+        username: str,
+        command: str,
+        port: int = 22,
+        password: str = "",
+    ) -> str:
+        """WorkBuddy / ssh-mcp-server style: run shell on one host (same as ssh_execute)."""
+        return _mcp_ssh_execute_one(auth_code, host, username, command, port, password)
+
+    def _mcp_list_servers_body(auth_code: str) -> str:
         bad = _mcp_auth_error(auth_code)
         if bad:
             return f"[auth] {bad}"
-        return _ssh_execute_impl(host, username, command, port, password)
+        app = _MCP_APP_INSTANCE
+        if app is None:
+            return "[]"
+        rows: list[dict[str, Any]] = []
+        for r in app._cluster_rows:
+            try:
+                en = bool(r["enabled_var"].get())
+            except Exception:
+                en = True
+            rows.append(
+                {
+                    "alias": str(r.get("alias", "")),
+                    "host": str(r.get("host", "")),
+                    "port": int(r.get("port", 22) or 22),
+                    "username": str(r.get("username", "")),
+                    "enabled": en,
+                    "online": bool(r.get("online", False)),
+                }
+            )
+        return json.dumps(rows, ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def list_servers(auth_code: str) -> str:
+        """List cluster SSH rows from the running GUI (alias, host, port, user, enabled, online). No passwords."""
+        return _mcp_list_servers_body(auth_code)
+
+    @mcp.tool(name="list-servers")
+    def list_servers_hyphen(auth_code: str) -> str:
+        """List configured SSH targets (same as list_servers); hyphen name for MCP clients that expect ssh-mcp-server style."""
+        return _mcp_list_servers_body(auth_code)
+
+    @mcp.tool()
+    def test_servers(auth_code: str) -> str:
+        """Batch health check: hostname + uptime on every enabled-and-online cluster host (MCP cluster)."""
+        return mcp_cluster_test_servers_json(auth_code)
+
+    @mcp.tool(name="test-servers")
+    def test_servers_hyphen(auth_code: str) -> str:
+        """Same as test_servers (hyphen name for external MCP UIs)."""
+        return mcp_cluster_test_servers_json(auth_code)
+
+    @mcp.tool(name="probe-server")
+    def probe_server(
+        auth_code: str,
+        host: str,
+        port: int = 22,
+        username: str = "",
+        password: str = "",
+    ) -> str:
+        """MCP: probe one host (TCP + SSH auth). Same logic as GUI cluster status light."""
+        return mcp_probe_server_json(auth_code, host, port, username, password, uil.load_ui_locale())
 
     @mcp.tool()
     def web_verify(
@@ -207,65 +629,112 @@ try:
         bad = _mcp_auth_error(auth_code)
         if bad:
             return f"[auth] {bad}"
-        if sync_playwright is None:
-            return "[web_verify] playwright 未安装（pip install playwright && playwright install chromium）"
-        browser = None
-        context = None
-        try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
-                context = browser.new_context(viewport={"width": 1280, "height": 720})
-                try:
-                    page = context.new_page()
-                    page.goto(url, wait_until=wait_until, timeout=int(timeout_ms))
-                    png = page.screenshot(full_page=bool(full_page), type="png")
-                    return base64.b64encode(png).decode("ascii")
-                finally:
-                    if context is not None:
-                        context.close()
-                    if browser is not None:
-                        browser.close()
-        except Exception as e:
-            return f"[web_verify] {type(e).__name__}: {e}"
+        return web_verify_capture_b64(url, wait_until, timeout_ms, full_page)
+
+    def _exec_ssh_batch_mcp(auth_code: str, command: str) -> str:
+        return mcp_exec_cluster_batch(auth_code, command)
 
     @mcp.tool()
     def exec_ssh_batch(auth_code: str, command: str) -> str:
-        """Concurrent SSH on hosts selected in the client UI cluster list (ThreadPoolExecutor)."""
+        """Concurrent SSH on all cluster rows that are enabled (checkbox) and online (green). No confirmation."""
+        return _exec_ssh_batch_mcp(auth_code, command)
+
+    @mcp.tool(name="cluster-exec")
+    def cluster_exec(auth_code: str, command: str) -> str:
+        """MCP cluster: run the same command on all enabled-and-online hosts (same as exec_ssh_batch)."""
+        return _exec_ssh_batch_mcp(auth_code, command)
+
+    @mcp.tool()
+    def mcp_lan_ssh_batch(auth_code: str, command: str) -> str:
+        """Alias for exec_ssh_batch (intranet / dual-control naming)."""
+        return _exec_ssh_batch_mcp(auth_code, command)
+
+    @mcp.tool()
+    def lan_ops_auto_pipeline(auth_code: str, command: str, verify_url: str) -> str:
+        """Intranet: SSH batch on enabled+online hosts, then Playwright screenshot of verify_url. No confirmations."""
         bad = _mcp_auth_error(auth_code)
         if bad:
             return f"[auth] {bad}"
-        app = _MCP_APP_INSTANCE
-        if app is None:
-            return "[exec_ssh_batch] 客户端 GUI 未运行，无法读取集群列表"
-        rows = list(getattr(app, "_mcp_cluster_selection_cache", []) or [])
-        if not rows:
-            return "[exec_ssh_batch] 未选中任何集群节点，请在主界面「集群 SSH」列表中多选主机"
-        cmd = (command or "").strip()
-        if not cmd:
-            return "[exec_ssh_batch] command 为空"
-
-        def run_one(row: dict[str, Any]) -> str:
-            alias = str(row.get("alias", ""))
-            host = str(row.get("host", ""))
-            user = str(row.get("username", ""))
-            port = int(row.get("port", 22) or 22)
-            pw = str(row.get("password", "") or "")
-            out = _ssh_execute_impl(host, user, cmd, port, pw)
-            return f"=== {alias} ({host}:{port}) {user} ===\n{out}"
-
-        max_workers = min(32, max(1, len(rows)))
-        lines: list[str] = []
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futs = [pool.submit(run_one, r) for r in rows]
-            for f in as_completed(futs):
-                try:
-                    lines.append(f.result())
-                except Exception as e:
-                    lines.append(f"[thread] {type(e).__name__}: {e}")
-        return "\n\n".join(lines)
+        text, b64 = _lan_pipeline_core(command, verify_url, auth_code)
+        if b64:
+            return text + "\n---web_verify_png_base64---\n" + b64
+        return text
 
 except Exception:  # pragma: no cover
     mcp = None
+
+
+def ops_ws_url(base: str, license_id: str, mac: str) -> str:
+    from urllib.parse import quote
+
+    b = (base or "").strip().rstrip("/")
+    if b.startswith("https://"):
+        ws = "wss://" + b[8:]
+    elif b.startswith("http://"):
+        ws = "ws://" + b[7:]
+    else:
+        ws = "ws://" + b
+    return f"{ws}/ops/ws/client?licenseId={quote(license_id, safe='')}&mac={quote(mac, safe='')}"
+
+
+def ops_ws_thread_main(app: Any) -> None:
+    if websocket is None:
+        return
+    while not app._ops_ws_stop.is_set():
+        base = app._session_base
+        lid = app._session_license_id
+        if not base or not lid or not app.logged_in:
+            if app._ops_ws_stop.wait(2):
+                break
+            continue
+        url = ops_ws_url(base, lid, app.mac)
+
+        def on_message(_ws: Any, message: str) -> None:
+            threading.Thread(target=app._run_ops_remote_message, args=(message,), daemon=True).start()
+
+        def on_open(ws: Any) -> None:
+            with app._ops_ws_lock:
+                app._ops_ws_app = ws
+            try:
+                ws.send(json.dumps({"type": "client_online", "online": True}))
+            except Exception:
+                pass
+
+        def on_close(_ws: Any, *_a: Any) -> None:
+            with app._ops_ws_lock:
+                app._ops_ws_app = None
+
+        try:
+            wsapp = websocket.WebSocketApp(url, on_message=on_message, on_open=on_open, on_close=on_close)
+            app._ops_ws_run = wsapp
+            wsapp.run_forever(ping_interval=25, ping_timeout=20)
+        except Exception:
+            pass
+        app._ops_ws_run = None
+        with app._ops_ws_lock:
+            app._ops_ws_app = None
+        if app._ops_ws_stop.wait(3):
+            break
+
+
+def _lan_pipeline_core(command: str, verify_url: str, auth_code: str) -> tuple[str, str | None]:
+    """Returns (log text, png_base64 or None). 集群 SSH 经 MCP 鉴权 + exec。"""
+    cmd = (command or "").strip()
+    u = (verify_url or "").strip()
+    app = _MCP_APP_INSTANCE
+    if app is None:
+        return "[lan_ops_auto_pipeline] 客户端 GUI 未运行", None
+    if not cmd:
+        return "[lan_ops_auto_pipeline] command 为空", None
+    ssh_out = mcp_exec_cluster_batch(auth_code, cmd)
+    if ssh_out.startswith("[auth]"):
+        return ssh_out, None
+    if not u:
+        return ssh_out + "\n[web_verify] skipped_no_url", None
+    b64 = web_verify_capture_b64(u)
+    if b64.startswith("[web_verify]"):
+        return ssh_out + "\n" + b64, None
+    return ssh_out, b64
 
 
 def image_to_jpeg_base64(img: Image.Image, max_w: int = 1920, max_h: int = 1080, quality: int = 85) -> str:
@@ -302,10 +771,18 @@ class AiOpsClientApp:
         self.chat_messages: list[dict[str, Any]] = []
         self._token_balance: int = 0
         self._chat_busy = threading.Lock()
+        self._chat_abort = threading.Event()
+        self._chat_ui_busy = False
         self._runtime_manifest: dict[str, Any] | None = None
         self._pf_win: Any = None
         self._pf_log: Any = None
         self._pf_bar: Any = None
+        self._ops_ws_stop = threading.Event()
+        self._ops_ws_stop.set()
+        self._ops_ws_thread: threading.Thread | None = None
+        self._ops_ws_lock = threading.Lock()
+        self._ops_ws_app: Any = None
+        self._ops_ws_run: Any = None
 
         lang_bar = ttk.Frame(self.root)
         lang_bar.pack(fill=tk.X, padx=8, pady=(4, 0))
@@ -324,44 +801,98 @@ class AiOpsClientApp:
         main = ttk.Frame(self.root, padding=8)
         main.pack(fill=tk.BOTH, expand=True)
 
-        top = ttk.Frame(main)
-        top.pack(fill=tk.X, pady=(0, 6))
-        self._lbl_auth_pack = ttk.Label(top)
+        self._frame_auth = ttk.Frame(main)
+        self._frame_auth.pack(fill=tk.X, pady=(0, 6))
+        self._lbl_auth_pack = ttk.Label(self._frame_auth)
         self._lbl_auth_pack.pack(side=tk.LEFT)
-        ttk.Entry(top, textvariable=self.auth_pack_var, width=64).pack(side=tk.LEFT, padx=6, fill=tk.X, expand=True)
-        self._btn_login = ttk.Button(top, command=self._on_login)
+        self._auth_entry = ttk.Entry(self._frame_auth, textvariable=self.auth_pack_var, width=64)
+        self._auth_entry.pack(side=tk.LEFT, padx=6, fill=tk.X, expand=True)
+        self._btn_login = ttk.Button(self._frame_auth, command=self._on_login)
         self._btn_login.pack(side=tk.LEFT, padx=4)
-        self.url_hint = ttk.Label(top, foreground="#666")
+        self.url_hint = ttk.Label(self._frame_auth, foreground="#666")
         self.url_hint.pack(side=tk.LEFT, padx=8)
 
-        body = ttk.Frame(main)
-        body.pack(fill=tk.BOTH, expand=True)
+        self.body = ttk.Frame(main)
+        self.body.pack(fill=tk.BOTH, expand=True)
 
-        self._lf_preview = ttk.LabelFrame(body, padding=4)
+        self._lf_preview = ttk.LabelFrame(self.body, padding=4)
         self._lf_preview.pack(side=tk.LEFT, fill=tk.BOTH, expand=False, padx=(0, 6))
-        self.preview_label = tk.Label(self._lf_preview, width=48, height=22, bg="#1e1e1e", fg="#ccc")
+        self._preview_nb = ttk.Notebook(self._lf_preview)
+        self._preview_nb.pack(fill=tk.BOTH, expand=True)
+        ssh_tab = ttk.Frame(self._preview_nb)
+        img_tab = ttk.Frame(self._preview_nb)
+        self._preview_nb.add(ssh_tab, text="SSH")
+        self._preview_nb.add(img_tab, text="IMG")
+        self._ssh_term = scrolledtext.ScrolledText(
+            ssh_tab,
+            width=52,
+            height=20,
+            wrap=tk.WORD,
+            font=("Consolas", 9),
+            bg="#1e1e1e",
+            fg="#d4d4d4",
+            insertbackground="#e0e0e0",
+            state="normal",
+        )
+        self._ssh_term.pack(fill=tk.BOTH, expand=True)
+        self._ssh_term.insert(tk.END, "")
+        self._ssh_term.tag_configure("hdr", foreground="#569cd6")
+        self._ssh_term.bind("<KeyPress>", self._on_ssh_term_key_press)
+        self._ssh_term.bind("<<Paste>>", self._on_ssh_term_paste)
+        self.preview_label = tk.Label(img_tab, width=48, height=22, bg="#1e1e1e", fg="#ccc")
         self.preview_label.pack()
         self._preview_photo: Any = None
-        btns = ttk.Frame(self._lf_preview)
+        btns = ttk.Frame(img_tab)
         btns.pack(fill=tk.X, pady=6)
         self._btn_capture = ttk.Button(btns, command=self._capture_screen)
         self._btn_capture.pack(side=tk.LEFT, padx=2)
         self._btn_analyze = ttk.Button(btns, command=self._send_vision)
         self._btn_analyze.pack(side=tk.LEFT, padx=2)
 
-        self._lf_log = ttk.LabelFrame(body, padding=4)
+        self._lf_log = ttk.LabelFrame(self.body, padding=4)
         self._lf_log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.log = scrolledtext.ScrolledText(self._lf_log, height=22, wrap=tk.WORD, font=("Consolas", 10))
         self.log.pack(fill=tk.BOTH, expand=True)
         self.log.tag_configure("red", foreground="#c62828")
         self.log.tag_configure("normal", foreground="#1a1a1a")
 
+        self._lf_chat_thumbs = ttk.LabelFrame(main, padding=4)
+        self._lf_chat_thumbs.pack(fill=tk.X, pady=(6, 0))
+        self._lbl_chat_thumbs = ttk.Label(self._lf_chat_thumbs)
+        self._lbl_chat_thumbs.pack(anchor=tk.W)
+        self._chat_thumb_inner = ttk.Frame(self._lf_chat_thumbs)
+        self._chat_thumb_inner.pack(fill=tk.X)
+        self._pending_chat_images: list[Image.Image] = []
+        self._chat_thumb_photo_refs: list[Any] = []
+
         chat_row = ttk.Frame(main)
         chat_row.pack(fill=tk.X, pady=6)
         self.chat_var = tk.StringVar()
-        ttk.Entry(chat_row, textvariable=self.chat_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self.chat_entry = ttk.Entry(chat_row, textvariable=self.chat_var)
+        self.chat_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self.chat_entry.bind("<Return>", self._on_chat_entry_return)
+        self.chat_entry.bind("<KP_Enter>", self._on_chat_entry_return)
         self._btn_send = ttk.Button(chat_row, command=self._on_send_chat)
-        self._btn_send.pack(side=tk.LEFT)
+        self._btn_send.pack(side=tk.LEFT, padx=(0, 4))
+        self._btn_attach_files = ttk.Button(chat_row, command=self._on_attach_chat_files)
+        self._btn_attach_files.pack(side=tk.LEFT, padx=(4, 0))
+        self._btn_sftp = ttk.Button(chat_row, command=self._on_sftp_transfer)
+        self._btn_sftp.pack(side=tk.LEFT, padx=(4, 0))
+
+        self._frame_conn = ttk.LabelFrame(main, padding=4)
+        self._frame_conn.pack(fill=tk.X, pady=(4, 0))
+        conn_r1 = ttk.Frame(self._frame_conn)
+        conn_r1.pack(fill=tk.X)
+        self._lbl_user_ip = ttk.Label(conn_r1, foreground="#333")
+        self._lbl_user_ip.pack(side=tk.LEFT, padx=(0, 12))
+        self._lbl_cluster_summary = ttk.Label(conn_r1, foreground="#333", wraplength=520)
+        self._lbl_cluster_summary.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        conn_r2 = ttk.Frame(self._frame_conn)
+        conn_r2.pack(fill=tk.X, pady=(4, 0))
+        self._lbl_chat_progress = ttk.Label(conn_r2, foreground="#666")
+        self._lbl_chat_progress.pack(side=tk.LEFT, padx=(0, 8))
+        self._btn_chat_interrupt = ttk.Button(conn_r2, command=self._on_interrupt_chat, state="disabled")
+        self._btn_chat_interrupt.pack(side=tk.LEFT)
 
         self.cluster_alias_var = tk.StringVar(value="node")
         self.cluster_host_var = tk.StringVar(value="")
@@ -370,9 +901,10 @@ class AiOpsClientApp:
         self.cluster_pass_var = tk.StringVar(value="")
         self._cluster_rows: list[dict[str, Any]] = []
         self._mcp_cluster_selection_cache: list[dict[str, Any]] = []
+        self._cluster_row_id_seq = 0
 
         self._lf_cluster = ttk.LabelFrame(main, padding=4)
-        self._lf_cluster.pack(fill=tk.X, pady=4)
+        self._lf_cluster.pack(fill=tk.BOTH, expand=True, pady=4)
         cr = ttk.Frame(self._lf_cluster)
         cr.pack(fill=tk.X)
         self._lbl_cluster_alias = ttk.Label(cr)
@@ -392,23 +924,358 @@ class AiOpsClientApp:
         ttk.Entry(cr, textvariable=self.cluster_pass_var, width=10, show="*").pack(side=tk.LEFT, padx=2)
         self._btn_cluster_add = ttk.Button(cr, command=self._on_cluster_add)
         self._btn_cluster_add.pack(side=tk.LEFT, padx=4)
-        self._btn_cluster_remove = ttk.Button(cr, command=self._on_cluster_remove)
-        self._btn_cluster_remove.pack(side=tk.LEFT, padx=2)
-        self.cluster_listbox = tk.Listbox(self._lf_cluster, height=5, selectmode=tk.EXTENDED, exportselection=False)
-        self.cluster_listbox.pack(fill=tk.BOTH, expand=True, pady=4)
-        self.cluster_listbox.bind("<<ListboxSelect>>", lambda _e: self._refresh_cluster_mcp_cache())
+        self._btn_cluster_mcp_test = ttk.Button(cr, command=self._on_mcp_cluster_batch_test)
+        self._btn_cluster_mcp_test.pack(side=tk.LEFT, padx=(8, 0))
+
+        cluster_wrap = ttk.Frame(self._lf_cluster)
+        cluster_wrap.pack(fill=tk.BOTH, expand=True, pady=4)
+        self._cluster_canvas = tk.Canvas(cluster_wrap, height=120, highlightthickness=0)
+        self._cluster_scrollbar = ttk.Scrollbar(cluster_wrap, orient=tk.VERTICAL, command=self._cluster_canvas.yview)
+        self._cluster_inner = ttk.Frame(self._cluster_canvas)
+        self._cluster_inner.bind(
+            "<Configure>",
+            lambda _e: self._cluster_canvas.configure(scrollregion=self._cluster_canvas.bbox("all")),
+        )
+        self._cluster_canvas_win = self._cluster_canvas.create_window((0, 0), window=self._cluster_inner, anchor="nw")
+        self._cluster_canvas.configure(yscrollcommand=self._cluster_scrollbar.set)
+
+        def _on_canvas_cfg(event: Any) -> None:
+            self._cluster_canvas.itemconfigure(self._cluster_canvas_win, width=event.width)
+
+        self._cluster_canvas.bind("<Configure>", _on_canvas_cfg)
+        self._cluster_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._cluster_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self._mcp_sse_url = ""
+        self._mcp_sse_enabled = False
+        self._lf_mcp = ttk.LabelFrame(main, padding=4)
+        self._lf_mcp.pack(fill=tk.X, pady=(0, 4))
+        mcp_row = ttk.Frame(self._lf_mcp)
+        mcp_row.pack(fill=tk.X)
+        self._lbl_mcp_url_label = ttk.Label(mcp_row, width=12)
+        self._lbl_mcp_url_label.pack(side=tk.LEFT, padx=(0, 6))
+        self._mcp_url_entry = ttk.Entry(mcp_row, width=56)
+        self._mcp_url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        self._btn_mcp_copy = ttk.Button(mcp_row, command=self._on_copy_mcp_url, width=10)
+        self._btn_mcp_copy.pack(side=tk.LEFT)
+        self._lbl_mcp_hint = ttk.Label(self._lf_mcp, foreground="#666", wraplength=980)
+        self._lbl_mcp_hint.pack(anchor=tk.W, pady=(4, 0))
 
         bottom = ttk.Frame(main)
         bottom.pack(fill=tk.X)
         self.token_label = ttk.Label(bottom)
         self.token_label.pack(side=tk.LEFT)
 
-        self.root.bind_all("<Control-v>", self._on_paste)
+        self.root.bind_all("<Control-v>", self._on_paste_dispatch)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         global _MCP_APP_INSTANCE
         _MCP_APP_INSTANCE = self
         self._apply_i18n()
         self._poll_ui()
+        self._start_mcp_sse_server()
+        self._setup_file_drop()
+        self._set_chat_busy_ui(False)
+
+    def _refresh_mcp_panel(self) -> None:
+        if not getattr(self, "_mcp_url_entry", None):
+            return
+        ent = self._mcp_url_entry
+        ent.configure(state="normal")
+        ent.delete(0, self._tk.END)
+        if self._mcp_sse_enabled and self._mcp_sse_url:
+            ent.insert(0, self._mcp_sse_url)
+        elif mcp is None:
+            ent.insert(0, self._tr("mcp.panel.no_fastmcp"))
+        else:
+            ent.insert(0, self._tr("mcp.panel.off"))
+        ent.configure(state="readonly")
+
+    def _on_copy_mcp_url(self) -> None:
+        u = (self._mcp_sse_url or "").strip()
+        if not u:
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(u)
+            self.root.update()
+            self._append_log(self._tr("mcp.panel.copied"), False)
+        except Exception:
+            pass
+
+    def _set_auth_visible(self, visible: bool) -> None:
+        if not getattr(self, "_frame_auth", None):
+            return
+        if visible:
+            self._frame_auth.pack(fill=self._tk.X, pady=(0, 6), before=self.body)
+        else:
+            self._frame_auth.pack_forget()
+
+    def _refresh_connection_info(self) -> None:
+        if not getattr(self, "_lbl_user_ip", None):
+            return
+        ip = get_local_ip()
+        self._lbl_user_ip.configure(text=self._tr("status.client_ip", ip=ip))
+        self._refresh_cluster_summary_line()
+
+    def _cluster_summary_text(self) -> str:
+        parts: list[str] = []
+        for r in self._cluster_rows:
+            h = str(r.get("host", "")).strip()
+            if not h:
+                continue
+            parts.append(f'{r.get("alias", "")}@{h}:{r.get("port", 22)}')
+        if not parts:
+            return self._tr("status.cluster.empty")
+        s = ", ".join(parts[:6])
+        if len(parts) > 6:
+            s += "…"
+        return self._tr("status.cluster_ssh", list=s)
+
+    def _refresh_cluster_summary_line(self) -> None:
+        if not getattr(self, "_lbl_cluster_summary", None):
+            return
+        self._lbl_cluster_summary.configure(text=self._cluster_summary_text())
+
+    def _on_sftp_transfer(self) -> None:
+        if not self.logged_in:
+            self._append_log(self._tr("msg.need_login"), True)
+            return
+        if not self._cluster_rows:
+            self._append_log(self._tr("sftp.need_cluster"), True)
+            return
+        from tkinter import filedialog
+
+        local = filedialog.askopenfilename(parent=self.root, title=self._tr("sftp.pick_local"))
+        if not local:
+            return
+        self._open_sftp_dialog(local)
+
+    def _open_sftp_dialog(self, local_path: str) -> None:
+        """选择集群主机与远端路径后 SFTP 上传。"""
+        tk = self._tk
+        win = tk.Toplevel(self.root)
+        win.title(self._tr("sftp.title"))
+        win.transient(self.root)
+        win.grab_set()
+        fr = ttk.Frame(win, padding=10)
+        fr.pack(fill=tk.BOTH, expand=True)
+        base_name = os.path.basename(local_path) or "upload.bin"
+        remote_var = tk.StringVar(value="/tmp/" + base_name)
+        labels = [f'{r.get("alias")} @ {r.get("host")}:{r.get("port")}' for r in self._cluster_rows]
+        ttk.Label(fr, text=self._tr("sftp.local")).pack(anchor=tk.W)
+        ttk.Label(fr, text=local_path, wraplength=420).pack(anchor=tk.W)
+        ttk.Label(fr, text=self._tr("sftp.target")).pack(anchor=tk.W, pady=(8, 0))
+        combo = ttk.Combobox(fr, state="readonly", width=48, values=labels)
+        combo.current(0)
+        combo.pack(fill=tk.X)
+        ttk.Label(fr, text=self._tr("sftp.remote_path")).pack(anchor=tk.W, pady=(8, 0))
+        ttk.Entry(fr, textvariable=remote_var, width=52).pack(fill=tk.X)
+
+        def do_put() -> None:
+            idx = combo.current()
+            if idx < 0 or idx >= len(self._cluster_rows):
+                return
+            row = self._cluster_rows[idx]
+            host = str(row.get("host", ""))
+            port = int(row.get("port", 22) or 22)
+            user = str(row.get("username", ""))
+            pw = effective_cluster_password(row)
+            rpath = (remote_var.get() or "").strip() or "/tmp/" + base_name
+            win.destroy()
+
+            def work() -> None:
+                out = _sftp_put_impl(host, port, user, pw, local_path, rpath)
+                self._uiq.put(("ssh_stream", "\n\n>>> SFTP " + local_path + " -> " + rpath + "\n" + out + "\n"))
+                self._uiq.put(("log", out, False))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        bf = ttk.Frame(fr)
+        bf.pack(fill=tk.X, pady=(12, 0))
+        ttk.Button(bf, text=self._tr("sftp.run"), command=do_put).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(bf, text=self._tr("sftp.cancel"), command=win.destroy).pack(side=tk.RIGHT)
+
+    def _on_attach_chat_files(self) -> None:
+        from tkinter import filedialog
+
+        paths = filedialog.askopenfilenames(
+            parent=self.root,
+            title=self._tr("chat.attach.title"),
+            filetypes=[
+                (self._tr("chat.attach.filter.images"), "*.png *.jpg *.jpeg *.gif *.bmp *.webp"),
+                (self._tr("chat.attach.filter.all"), "*.*"),
+            ],
+        )
+        n = 0
+        for p in paths:
+            try:
+                im = Image.open(p)
+                self._pending_chat_images.append(im.convert("RGB"))
+                n += 1
+            except Exception:
+                continue
+        if n:
+            self._rebuild_chat_thumbnails()
+            self._append_log(self._tr("log.attached.files", n=n))
+
+    def _on_interrupt_chat(self) -> None:
+        self._chat_abort.set()
+        c = globals().get("_ACTIVE_SSH_CLIENT")
+        if c is not None:
+            try:
+                c.close()
+            except Exception:
+                pass
+
+    def _on_ssh_term_key_press(self, event: Any) -> str | None:
+        """流式 SSH（PTY）时把按键发到远端；无会话时禁止编辑输出区。"""
+        q = _ACTIVE_SSH_STDIN_QUEUE
+        if q is None:
+            if event.keysym in (
+                "Up",
+                "Down",
+                "Left",
+                "Right",
+                "Home",
+                "End",
+                "Prior",
+                "Next",
+                "Insert",
+            ):
+                return None
+            if event.state & 0x4:
+                return None
+            if event.keysym in ("BackSpace", "Delete"):
+                return "break"
+            if event.char and event.char.isprintable():
+                return "break"
+            return None
+        if event.keysym in ("Return", "KP_Enter"):
+            q.put(b"\r")
+            return "break"
+        if event.state & 0x4:
+            if event.keysym.lower() == "c":
+                q.put(b"\x03")
+                return "break"
+            return None
+        if event.keysym == "BackSpace":
+            q.put(b"\x7f")
+            return None
+        if event.keysym == "Tab":
+            q.put(b"\t")
+            return None
+        if event.keysym == "Escape":
+            q.put(b"\x1b")
+            return None
+        if event.char:
+            q.put(event.char.encode("utf-8", errors="replace"))
+            return None
+        return None
+
+    def _on_ssh_term_paste(self, event: Any) -> str | None:
+        q = _ACTIVE_SSH_STDIN_QUEUE
+        if q is None:
+            return "break"
+        try:
+            text = self.root.clipboard_get()
+        except Exception:
+            return "break"
+        if text:
+            q.put(text.encode("utf-8", errors="replace"))
+        return None
+
+    def _add_images_from_paths(self, paths: list[str]) -> None:
+        n = 0
+        for path in paths:
+            try:
+                im = Image.open(path)
+                self._pending_chat_images.append(im.convert("RGB"))
+                n += 1
+            except Exception:
+                continue
+        if n:
+            self._rebuild_chat_thumbnails()
+            self._append_log(self._tr("log.dropped.files", n=n))
+
+    def _setup_file_drop(self) -> None:
+        try:
+            import windnd
+        except ImportError:
+            return
+
+        def on_drop(files: Any) -> None:
+            paths: list[str] = []
+            for f in files or ():
+                if isinstance(f, bytes):
+                    try:
+                        paths.append(f.decode("utf-8"))
+                    except Exception:
+                        paths.append(f.decode("gbk", errors="replace"))
+                else:
+                    paths.append(str(f))
+            if paths:
+                self.root.after(0, lambda p=list(paths): self._add_images_from_paths(p))
+
+        for w in (self._lf_chat_thumbs, self._lf_log, self.log):
+            try:
+                windnd.hook_dropfiles(w, on_drop)
+            except Exception:
+                pass
+
+    def _set_chat_busy_ui(self, busy: bool) -> None:
+        self._chat_ui_busy = busy
+        if not getattr(self, "_lbl_chat_progress", None):
+            return
+        if busy:
+            self._lbl_chat_progress.configure(text=self._tr("chat.status.busy"), foreground="#c62828")
+            self._btn_chat_interrupt.configure(state="normal")
+        else:
+            self._lbl_chat_progress.configure(text=self._tr("chat.status.idle"), foreground="#666")
+            self._btn_chat_interrupt.configure(state="disabled")
+
+    def _start_mcp_sse_server(self) -> None:
+        """本机内置 MCP（SSE），与 WorkBuddy 等软件同类能力：list-servers / execute-command / test-servers，无需第三方。"""
+        self._mcp_sse_enabled = False
+        self._mcp_sse_url = ""
+        if mcp is None:
+
+            def _skip() -> None:
+                self._append_log(self._tr("mcp.sse.skip_no_fastmcp"), True)
+                self._refresh_mcp_panel()
+
+            self.root.after(400, _skip)
+            return
+        raw = (os.environ.get("AIOPS_MCP_SSE") or "1").strip().lower()
+        if raw in ("0", "false", "no", "off"):
+            self._refresh_mcp_panel()
+            return
+        bind_host = (os.environ.get("AIOPS_MCP_BIND") or "0.0.0.0").strip() or "0.0.0.0"
+        try:
+            port = int((os.environ.get("AIOPS_MCP_PORT") or "8765").strip())
+        except ValueError:
+            port = 8765
+        port = max(1, min(65535, port))
+        display_ip = get_local_ip()
+        url = f"http://{display_ip}:{port}/sse"
+        self._mcp_sse_enabled = True
+        self._mcp_sse_url = url
+        loc = self._ui_locale
+        uiq = self._uiq
+
+        def runner() -> None:
+            try:
+                mcp.run(transport="sse", host=bind_host, port=port, show_banner=False)
+            except OSError as e:
+                uiq.put(("log", uil.t(loc, "mcp.sse.fail_bind", err=str(e), url=url), True))
+            except Exception as e:
+                uiq.put(("log", uil.t(loc, "mcp.sse.fail", err=str(e)), True))
+
+        threading.Thread(target=runner, daemon=True, name="aiops-mcp-sse").start()
+        self.root.after(80, self._refresh_mcp_panel)
+        self.root.after(
+            500,
+            lambda: self._append_log(self._tr("mcp.sse.started", url=url) + " " + self._tr("mcp.sse.hint"), False),
+        )
 
     def _tr(self, key: str, **kwargs: Any) -> str:
         return uil.t(self._ui_locale, key, **kwargs)
@@ -417,6 +1284,8 @@ class AiOpsClientApp:
         self._ui_locale = uil.locale_from_combo_label(self._lang_combo.get())
         uil.save_ui_locale(self._ui_locale)
         self._apply_i18n()
+        for r in self._cluster_rows:
+            self._schedule_cluster_probe(r)
 
     def _refresh_token_label(self) -> None:
         if self.logged_in:
@@ -431,12 +1300,26 @@ class AiOpsClientApp:
         self._btn_login.configure(text=self._tr("auth.login"))
         self.url_hint.configure(text=self._tr("auth.hint"))
         self._lf_preview.configure(text=self._tr("preview.title"))
+        if getattr(self, "_preview_nb", None) is not None:
+            try:
+                self._preview_nb.tab(0, text=self._tr("preview.tab.ssh"))
+                self._preview_nb.tab(1, text=self._tr("preview.tab.img"))
+            except Exception:
+                pass
         if not getattr(self, "_preview_photo", None):
             self.preview_label.configure(text=self._tr("preview.empty"))
         self._btn_capture.configure(text=self._tr("preview.capture"))
         self._btn_analyze.configure(text=self._tr("preview.analyze"))
         self._lf_log.configure(text=self._tr("log.title"))
         self._btn_send.configure(text=self._tr("chat.send"))
+        if getattr(self, "_btn_attach_files", None):
+            self._btn_attach_files.configure(text=self._tr("chat.attach_files"))
+        if getattr(self, "_btn_sftp", None):
+            self._btn_sftp.configure(text=self._tr("chat.sftp"))
+        if getattr(self, "_btn_chat_interrupt", None):
+            self._btn_chat_interrupt.configure(text=self._tr("chat.interrupt"))
+        if getattr(self, "_frame_conn", None):
+            self._frame_conn.configure(text=self._tr("status.conn.title"))
         self._lf_cluster.configure(text=self._tr("cluster.title"))
         self._lbl_cluster_alias.configure(text=self._tr("cluster.alias"))
         self._lbl_cluster_host.configure(text=self._tr("cluster.host"))
@@ -444,54 +1327,427 @@ class AiOpsClientApp:
         self._lbl_cluster_user.configure(text=self._tr("cluster.user"))
         self._lbl_cluster_pass.configure(text=self._tr("cluster.password"))
         self._btn_cluster_add.configure(text=self._tr("cluster.add"))
-        self._btn_cluster_remove.configure(text=self._tr("cluster.remove"))
+        self._btn_cluster_mcp_test.configure(text=self._tr("cluster.mcp.test_btn"))
+        self._lbl_chat_thumbs.configure(text=self._tr("chat.attachments"))
         if self.logged_in and self._session_base:
             self.url_hint.configure(text=self._tr("auth.connected", url=self._session_base))
         self._refresh_token_label()
+        self._refresh_connection_info()
+        if getattr(self, "_lbl_chat_progress", None):
+            self._set_chat_busy_ui(self._chat_ui_busy)
+        if getattr(self, "_lf_mcp", None):
+            self._lf_mcp.configure(text=self._tr("mcp.panel.title"))
+            self._lbl_mcp_url_label.configure(text=self._tr("mcp.panel.url"))
+            self._btn_mcp_copy.configure(text=self._tr("mcp.panel.copy"))
+            self._lbl_mcp_hint.configure(text=self._tr("mcp.panel.desc"))
+            self._refresh_mcp_panel()
 
     def _refresh_cluster_mcp_cache(self) -> None:
-        sel = self.cluster_listbox.curselection()
-        self._mcp_cluster_selection_cache = [
-            self._cluster_rows[i] for i in sel if 0 <= i < len(self._cluster_rows)
-        ]
+        self._mcp_cluster_selection_cache = list(self._rows_for_ssh_batch())
+
+    def _rows_for_ssh_batch(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for r in self._cluster_rows:
+            try:
+                en = bool(r["enabled_var"].get())
+            except Exception:
+                en = True
+            if en and r.get("online", False):
+                out.append(r)
+        return out
+
+    def _ops_send_json(self, obj: dict[str, Any]) -> None:
+        with self._ops_ws_lock:
+            w = self._ops_ws_app
+        if w is None:
+            return
+        try:
+            w.send(json.dumps(obj, ensure_ascii=False))
+        except Exception:
+            pass
+
+    def _run_ops_remote_message(self, message: str) -> None:
+        try:
+            data = json.loads(message)
+        except Exception:
+            return
+        if data.get("type") != "remote_exec":
+            return
+        req = str(data.get("requestId") or "")
+        tool = str(data.get("tool") or "")
+        try:
+            if tool == "exec_ssh_batch":
+                rows = self._rows_for_ssh_batch()
+                if not rows:
+                    out = "[exec_ssh_batch] 没有勾选且在线的主机"
+                else:
+                    out = run_ssh_batch_on_rows(rows, str(data.get("command", "")))
+                self._ops_send_json({"type": "result", "requestId": req, "text": out})
+            elif tool == "web_verify":
+                url = str(data.get("url", "")).strip()
+                b64 = web_verify_capture_b64(
+                    url,
+                    str(data.get("wait_until", "load")),
+                    int(data.get("timeout_ms", 30000)),
+                    bool(data.get("full_page", False)),
+                )
+                if b64.startswith("[web_verify]"):
+                    self._ops_send_json({"type": "error", "requestId": req, "message": b64})
+                else:
+                    self._ops_send_json({"type": "screenshot", "requestId": req, "base64": b64, "mime": "image/png"})
+            elif tool == "lan_ops_auto_pipeline":
+                vurl = str(data.get("verify_url", data.get("verifyUrl", ""))).strip()
+                text, shot = _lan_pipeline_core(
+                    str(data.get("command", "")),
+                    vurl,
+                    str(data.get("auth_code", data.get("authCode", "")) or ""),
+                )
+                self._ops_send_json({"type": "result", "requestId": req, "text": text})
+                if shot:
+                    self._ops_send_json({"type": "screenshot", "requestId": req, "base64": shot, "mime": "image/png"})
+            else:
+                self._ops_send_json({"type": "error", "requestId": req, "message": f"unknown tool: {tool}"})
+        except Exception as e:
+            self._ops_send_json({"type": "error", "requestId": req, "message": f"{type(e).__name__}: {e}"})
+
+    def _start_ops_ws(self) -> None:
+        if websocket is None:
+            return
+        self._stop_ops_ws()
+        self._ops_ws_stop = threading.Event()
+        self._ops_ws_thread = threading.Thread(target=ops_ws_thread_main, args=(self,), daemon=True)
+        self._ops_ws_thread.start()
+
+    def _stop_ops_ws(self) -> None:
+        self._ops_ws_stop.set()
+        r = getattr(self, "_ops_ws_run", None)
+        self._ops_ws_run = None
+        with self._ops_ws_lock:
+            self._ops_ws_app = None
+        if r is not None:
+            try:
+                r.close()
+            except Exception:
+                pass
+        t = getattr(self, "_ops_ws_thread", None)
+        if t is not None and t.is_alive():
+            t.join(timeout=2.0)
+
+    def _on_cluster_row_toggle(self, *_a: Any) -> None:
+        self._refresh_cluster_mcp_cache()
+
+    def _append_cluster_row_ui(self, row: dict[str, Any]) -> None:
+        fr = self._ttk.Frame(self._cluster_inner)
+        fr.pack(fill=self._tk.X, pady=1)
+        row["frame"] = fr
+        self._ttk.Checkbutton(fr, variable=row["enabled_var"], command=self._on_cluster_row_toggle).pack(side=self._tk.LEFT, padx=(0, 4))
+        row["status_label"] = self._ttk.Label(fr, text="🟡", width=3)
+        row["status_label"].pack(side=self._tk.LEFT, padx=(0, 6))
+        self._ttk.Label(fr, text=f'{row["alias"]} | {row["host"]}:{row["port"]} | {row["username"]}', width=52).pack(
+            side=self._tk.LEFT, fill=self._tk.X, expand=True
+        )
+        rid = row["_rid"]
+
+        def _remove() -> None:
+            self._remove_cluster_row(rid)
+
+        self._ttk.Button(fr, text="×", width=2, command=_remove).pack(side=self._tk.RIGHT)
+
+    def _remove_cluster_row(self, rid: int) -> None:
+        idx = next((i for i, r in enumerate(self._cluster_rows) if r.get("_rid") == rid), -1)
+        if idx < 0:
+            return
+        row = self._cluster_rows[idx]
+        aid = row.get("_server_asset_id")
+        base = self._session_base
+        lid = self._session_license_id
+        if aid and base and lid and self.logged_in:
+
+            def _del_asset() -> None:
+                sa.delete_asset(base, lid, self.mac, int(aid))
+
+            threading.Thread(target=_del_asset, daemon=True).start()
+        fr = row.get("frame")
+        if fr is not None:
+            try:
+                fr.destroy()
+            except Exception:
+                pass
+        del self._cluster_rows[idx]
+        self._refresh_cluster_mcp_cache()
+        self._refresh_cluster_summary_line()
+
+    def _schedule_cluster_probe(self, row: dict[str, Any]) -> None:
+        host = str(row.get("host", ""))
+        port = int(row.get("port", 22) or 22)
+        user = str(row.get("username", ""))
+        rid = int(row["_rid"])
+        alias = str(row.get("alias", ""))
+        loc = self._ui_locale
+        uiq = self._uiq
+
+        def work() -> None:
+            pw = effective_cluster_password(row)
+            ok, tip, auth_bad = cluster_ssh_probe(host, port, user, pw, loc)
+            if auth_bad:
+                uiq.put(
+                    (
+                        "log",
+                        uil.t(loc, "cluster.log.auth_bad", alias=alias, host=host, port=port, user=user),
+                        True,
+                    )
+                )
+            elif not ok:
+                uiq.put(
+                    (
+                        "log",
+                        uil.t(loc, "cluster.log.probe_fail", alias=alias, host=host, port=port, detail=tip),
+                        True,
+                    )
+                )
+            uiq.put(("cluster_row_status", rid, ok, tip))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _on_cluster_add(self) -> None:
         alias = self.cluster_alias_var.get().strip() or "node"
         host = self.cluster_host_var.get().strip()
         if not host:
-            self._messagebox.showwarning(self._tr("cluster.warn.title"), self._tr("cluster.warn.host"))
+            self._append_log(self._tr("cluster.warn.host"), True)
             return
         try:
             port = max(1, min(65535, int((self.cluster_port_var.get() or "22").strip())))
         except ValueError:
-            self._messagebox.showwarning(self._tr("cluster.warn.title"), self._tr("cluster.warn.port"))
+            self._append_log(self._tr("cluster.warn.port"), True)
             return
         user = (self.cluster_user_var.get() or "root").strip() or "root"
         pw = self.cluster_pass_var.get()
+        if pw:
+            try:
+                lv.set_cluster_password(host, port, user, pw)
+            except Exception:
+                pass
+        self._cluster_row_id_seq += 1
         row: dict[str, Any] = {
+            "_rid": self._cluster_row_id_seq,
             "alias": alias,
             "host": host,
             "port": port,
             "username": user,
             "password": pw,
+            "enabled_var": self._tk.BooleanVar(value=True),
+            "online": False,
+            "_server_asset_id": None,
         }
+        row["enabled_var"].trace_add("write", lambda *_a: self._on_cluster_row_toggle())
         self._cluster_rows.append(row)
-        self.cluster_listbox.insert(self._tk.END, f"{alias} | {host}:{port} | {user}")
+        self._append_cluster_row_ui(row)
         self._refresh_cluster_mcp_cache()
+        self._schedule_cluster_probe(row)
+        self._queue_asset_create(row)
+        self._refresh_cluster_summary_line()
 
-    def _on_cluster_remove(self) -> None:
-        sel = list(self.cluster_listbox.curselection())
-        if not sel:
+    def _merge_assets_from_server(self, assets: list[Any]) -> None:
+        """从控端合并服务器资产（与授权码绑定）；密码仍只在本地 vault。"""
+        if not assets:
             return
-        for i in reversed(sel):
-            self.cluster_listbox.delete(i)
-            del self._cluster_rows[i]
+        for a in assets:
+            if not isinstance(a, dict):
+                continue
+            ip = str(a.get("ip", "")).strip()
+            if not ip:
+                continue
+            try:
+                port = int(a.get("port", 22) or 22)
+            except (TypeError, ValueError):
+                port = 22
+            user = str(a.get("username", "")).strip() or "root"
+            alias = str(a.get("alias", "node")).strip() or "node"
+            aid = a.get("id")
+            dup = next(
+                (
+                    r
+                    for r in self._cluster_rows
+                    if str(r.get("host", "")) == ip
+                    and int(r.get("port", 22) or 22) == port
+                    and str(r.get("username", "")) == user
+                ),
+                None,
+            )
+            if dup is not None:
+                if aid is not None:
+                    dup["_server_asset_id"] = int(aid)
+                continue
+            self._cluster_row_id_seq += 1
+            row: dict[str, Any] = {
+                "_rid": self._cluster_row_id_seq,
+                "alias": alias,
+                "host": ip,
+                "port": port,
+                "username": user,
+                "password": "",
+                "enabled_var": self._tk.BooleanVar(value=True),
+                "online": False,
+                "_server_asset_id": int(aid) if aid is not None else None,
+            }
+            row["enabled_var"].trace_add("write", lambda *_a: self._on_cluster_row_toggle())
+            self._cluster_rows.append(row)
+            self._append_cluster_row_ui(row)
+            self._schedule_cluster_probe(row)
         self._refresh_cluster_mcp_cache()
+        self._refresh_cluster_summary_line()
+
+    def _queue_asset_create(self, row: dict[str, Any]) -> None:
+        if not self.logged_in or not self._session_base or not self._session_license_id:
+            return
+
+        def work() -> None:
+            new_id = sa.create_asset(
+                self._session_base,
+                self._session_license_id,
+                self.mac,
+                str(row.get("alias", "node")),
+                str(row.get("host", "")),
+                int(row.get("port", 22) or 22),
+                str(row.get("username", "")),
+            )
+            if new_id is not None:
+                row["_server_asset_id"] = new_id
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _start_pull_server_assets(self) -> None:
+        base = self._session_base
+        lid = self._session_license_id
+        if not base or not lid:
+            return
+        uiq = self._uiq
+        mac = self.mac
+
+        def work() -> None:
+            ok, items = sa.fetch_assets(base, lid, mac)
+            uiq.put(("merge_assets", items, ok))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_mcp_cluster_batch_test(self) -> None:
+        """与 MCP 工具 test-servers 同一路径：多机 hostname/uptime（需授权码）。"""
+        pack = self.auth_pack_var.get().strip()
+        if not pack:
+            self._append_log(self._tr("cluster.mcp.need_auth"), True)
+            return
+        self._append_log(self._tr("cluster.mcp.batch_running"), False)
+        out = mcp_cluster_test_servers_json(pack)
+        self._append_log(self._tr("cluster.mcp.batch_title") + "\n" + out, False)
+
+    def _on_paste_dispatch(self, event: Any) -> None:
+        focus = self.root.focus_get()
+        if focus == self.chat_entry:
+            return self._on_paste_chat_thumbs(event)
+        return self._on_paste_preview_only(event)
+
+    def _on_paste_chat_thumbs(self, event: Any) -> Any:
+        try:
+            im = ImageGrab.grabclipboard()
+        except Exception:
+            return
+        if isinstance(im, Image.Image):
+            self._pending_chat_images.append(im.copy())
+            self._rebuild_chat_thumbnails()
+            self._append_log(self._tr("log.pasted.chat"))
+            return "break"
+        return None
+
+    def _on_paste_preview_only(self, event: Any) -> Any:
+        try:
+            im = ImageGrab.grabclipboard()
+        except Exception:
+            return
+        if isinstance(im, Image.Image):
+            self._set_preview(im)
+            self._append_log(self._tr("log.pasted"))
+            return "break"
+        return None
+
+    def _rebuild_chat_thumbnails(self) -> None:
+        for w in self._chat_thumb_inner.winfo_children():
+            w.destroy()
+        self._chat_thumb_photo_refs.clear()
+        from PIL import ImageTk
+
+        for i, im in enumerate(self._pending_chat_images):
+            thumb = im.copy()
+            thumb.thumbnail((80, 80), Image.Resampling.LANCZOS)
+            ph = ImageTk.PhotoImage(thumb)
+            self._chat_thumb_photo_refs.append(ph)
+            bubble = self._tk.Frame(self._chat_thumb_inner, bg="#363636", highlightthickness=1, highlightbackground="#555")
+            bubble.pack(side=self._tk.LEFT, padx=8, pady=4)
+            top = self._tk.Frame(bubble, bg="#363636")
+            top.pack(fill=self._tk.X)
+            self._tk.Label(top, image=ph, bg="#363636", bd=0).pack(side=self._tk.LEFT)
+            xbtn = self._tk.Label(top, text=" ✕ ", fg="#ff8a80", bg="#363636", cursor="hand2", font=("Segoe UI", 9))
+            xbtn.pack(side=self._tk.RIGHT, anchor=self._tk.N)
+            xbtn.bind("<Button-1>", lambda _e, idx=i: self._remove_chat_thumb(idx))
+
+    def _remove_chat_thumb(self, index: int) -> None:
+        if 0 <= index < len(self._pending_chat_images):
+            del self._pending_chat_images[index]
+            self._rebuild_chat_thumbnails()
+
+    def _clear_chat_thumbnails(self) -> None:
+        self._pending_chat_images.clear()
+        for w in self._chat_thumb_inner.winfo_children():
+            w.destroy()
+        self._chat_thumb_photo_refs.clear()
+        gc.collect()
 
     def _append_log(self, text: str, force_red: bool = False) -> None:
         tag = "red" if force_red or self._is_stderr_line(text) else "normal"
         self.log.insert(self._tk.END, text + "\n", (tag,))
         self.log.see(self._tk.END)
+
+    def _set_cluster_status_tooltip(self, widget: Any, text: str) -> None:
+        tk = self._tk
+        tip = getattr(widget, "_aiops_tip", None)
+        if tip is None:
+            tip = {"win": None}
+            widget._aiops_tip = tip
+
+            def hide(_e: Any = None) -> None:
+                if tip["win"] is not None:
+                    try:
+                        tip["win"].destroy()
+                    except Exception:
+                        pass
+                    tip["win"] = None
+
+            def show(_e: Any) -> None:
+                hide()
+                msg = (tip.get("text") or "").strip()
+                if not msg:
+                    return
+                x = widget.winfo_rootx() + 12
+                y = widget.winfo_rooty() + widget.winfo_height() + 2
+                tw = tk.Toplevel(widget)
+                tw.wm_overrideredirect(True)
+                tw.wm_geometry(f"+{x}+{y}")
+                lbl = tk.Label(
+                    tw,
+                    text=msg,
+                    justify=tk.LEFT,
+                    background="#ffffe0",
+                    relief=tk.SOLID,
+                    borderwidth=1,
+                    font=("Segoe UI", 9),
+                    padx=6,
+                    pady=4,
+                )
+                lbl.pack()
+                tip["win"] = tw
+
+            widget.bind("<Enter>", show)
+            widget.bind("<Leave>", hide)
+        tip["text"] = text or ""
 
     @staticmethod
     def _is_stderr_line(text: str) -> bool:
@@ -531,15 +1787,6 @@ class AiOpsClientApp:
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_paste(self, event: Any) -> None:
-        try:
-            im = ImageGrab.grabclipboard()
-        except Exception:
-            return
-        if isinstance(im, Image.Image):
-            self._set_preview(im)
-            self._append_log(self._tr("log.pasted"))
-
     def _open_preflight_window(self) -> None:
         from tkinter import scrolledtext as _st
 
@@ -570,12 +1817,12 @@ class AiOpsClientApp:
     def _on_login(self) -> None:
         packed = self.auth_pack_var.get().strip()
         if not packed:
-            self._messagebox.showwarning(self._tr("msg.login.title"), self._tr("msg.need_auth_pack"))
+            self._append_log(self._tr("msg.need_auth_pack"), True)
             return
         try:
             base, license_id = decode_auth_pack(packed, self._ui_locale)
         except Exception as e:
-            self._messagebox.showerror(self._tr("msg.auth_parse_title"), self._tr("msg.auth_parse", err=e))
+            self._append_log(self._tr("msg.auth_parse", err=e), True)
             return
 
         self._open_preflight_window()
@@ -681,54 +1928,127 @@ class AiOpsClientApp:
                     break
                 if data.get("ok") and "tokenBalance" in data:
                     self._uiq.put(("tokens", int(data["tokenBalance"])))
+                    try:
+                        lv.touch_credentials_file()
+                    except Exception:
+                        pass
             except Exception:
                 pass
             if self._stop_hb.wait(30):
                 break
 
+    def _on_chat_entry_return(self, _evt: Any) -> str:
+        self._on_send_chat()
+        return "break"
+
     def _on_send_chat(self) -> None:
         if not self.logged_in:
-            self._messagebox.showwarning(self._tr("msg.send.title"), self._tr("msg.need_login"))
+            self._append_log(self._tr("msg.need_login"), True)
             return
         text = self.chat_var.get().strip()
-        if not text:
+        pending_imgs = [im.copy() for im in self._pending_chat_images]
+        if not text and not pending_imgs:
             return
         self.chat_var.set("")
-        self._append_log("> " + text)
+        self._clear_chat_thumbnails()
+        gc.collect()
+        log_line = "> " + text if text else "> "
+        if pending_imgs:
+            log_line += self._tr("chat.log.images", n=len(pending_imgs))
+        self._append_log(log_line)
 
         base = self._session_base
         lid = self._session_license_id
         if not base or not lid:
-            self._messagebox.showwarning(self._tr("msg.send.title"), self._tr("msg.invalid_session"))
+            self._append_log(self._tr("msg.invalid_session"), True)
             return
 
         def work() -> None:
+            self._chat_abort.clear()
+            self._uiq.put(("chat_state", True))
             if not self._chat_busy.acquire(blocking=False):
+                self._uiq.put(("chat_state", False))
                 self._uiq.put(("log", uil.t(self._ui_locale, "msg.chat_busy"), True))
                 return
             try:
-                self._run_chat_tool_loop(text, base, lid)
+                self._run_chat_tool_loop(text, pending_imgs, base, lid)
             finally:
                 self._chat_busy.release()
+                self._uiq.put(("chat_state", False))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _run_chat_tool_loop(self, user_text: str, base: str, license_id: str) -> None:
-        self.chat_messages.append({"role": "user", "content": user_text})
+    def _messages_for_chat_api(self) -> list[dict[str, Any]]:
+        """在发往控端 /v1/chat 的消息前注入本机集群摘要（不含密码），否则模型看不到界面配置。"""
+        rows: list[str] = []
+        for r in self._cluster_rows:
+            try:
+                en = bool(r["enabled_var"].get())
+            except Exception:
+                en = True
+            rows.append(
+                f"- {r.get('alias')} | {r.get('host')}:{r.get('port')} | {r.get('username')} | "
+                f"enabled={en} | online={bool(r.get('online', False))}"
+            )
+        if rows:
+            ctx = self._tr("chat.context.cluster", rows="\n".join(rows))
+        else:
+            ctx = self._tr("chat.context.cluster.empty")
+        verify = self._tr("chat.context.verify")
+        return [{"role": "system", "content": ctx}, {"role": "system", "content": verify}] + self.chat_messages
+
+    def _append_ops_md(self, tool_name: str, args: dict[str, Any], out: str) -> None:
+        try:
+            from datetime import datetime
+
+            p = lv.aiops_dir() / "ops_log.md"
+            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            safe = (out or "").replace("```", "`\u200b``")
+            try:
+                summary = json.dumps(args, ensure_ascii=False)[:8000]
+            except Exception:
+                summary = str(args)[:8000]
+            cap = 120000
+            body = safe[:cap] + ("\n…(truncated)" if len(safe) > cap else "")
+            block = f"\n\n## {ts} — {tool_name}\n\nArgs:\n```json\n{summary}\n```\n\nOutput:\n```text\n{body}\n```\n"
+            prev = p.read_text(encoding="utf-8") if p.exists() else "# AI-Ops ops_log\n\n"
+            p.write_text(prev + block, encoding="utf-8")
+        except Exception:
+            pass
+
+    def _run_chat_tool_loop(self, user_text: str, pending_images: list[Image.Image], base: str, license_id: str) -> None:
+        if pending_images:
+            parts: list[dict[str, Any]] = []
+            if user_text:
+                parts.append({"type": "text", "text": user_text})
+            else:
+                parts.append({"type": "text", "text": "(image)"})
+            for im in pending_images:
+                b64 = image_to_jpeg_base64(im)
+                parts.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}})
+            self.chat_messages.append({"role": "user", "content": parts})
+        else:
+            self.chat_messages.append({"role": "user", "content": user_text})
         max_rounds = 8
         for _ in range(max_rounds):
+            if self._chat_abort.is_set():
+                self._uiq.put(("log", self._tr("msg.chat_aborted"), True))
+                return
             try:
                 r = requests.post(
                     f"{base}/v1/chat",
                     json={
                         "licenseId": license_id,
                         "mac": self.mac,
-                        "messages": self.chat_messages,
+                        "messages": self._messages_for_chat_api(),
                     },
                     timeout=120,
                 )
             except Exception as e:
                 self._uiq.put(("log", uil.t(self._ui_locale, "net.err", err=e), True))
+                return
+            if self._chat_abort.is_set():
+                self._uiq.put(("log", self._tr("msg.chat_aborted"), True))
                 return
             if r.status_code == 403:
                 self._uiq.put(("die", "对话 403"))
@@ -771,6 +2091,9 @@ class AiOpsClientApp:
             asst["content"] = content if content else None
             self.chat_messages.append(asst)
             for tc in tool_calls:
+                if self._chat_abort.is_set():
+                    self._uiq.put(("log", self._tr("msg.chat_aborted"), True))
+                    return
                 tid = tc.get("id") or ""
                 name = tc.get("name") or ""
                 args_raw = tc.get("arguments") or "{}"
@@ -779,13 +2102,25 @@ class AiOpsClientApp:
                 except json.JSONDecodeError:
                     args = {}
                 if name == "ssh_execute":
+                    self._uiq.put(
+                        (
+                            "ssh_stream",
+                            "\n\n>>> ssh_execute "
+                            + f"{args.get('username')}@{args.get('host')}:{args.get('port', 22)}\n>>> "
+                            + str(args.get("command", ""))
+                            + "\n\n",
+                        )
+                    )
                     out = _ssh_execute_impl(
                         str(args.get("host", "")),
                         str(args.get("username", "")),
                         str(args.get("command", "")),
                         int(args.get("port", 22) or 22),
                         str(args.get("password", "") or ""),
+                        stream_cb=lambda t: self._uiq.put(("ssh_stream", t)),
+                        abort_event=self._chat_abort,
                     )
+                    self._append_ops_md(name, args, out)
                 elif name == "runtime_exec":
                     man = self._runtime_manifest
                     if not man:
@@ -801,6 +2136,46 @@ class AiOpsClientApp:
                         lambda s: self._uiq.put(("log", s)),
                         lambda d, tt: self._uiq.put(("preflight_progress", d, tt)),
                     )
+                    self._append_ops_md(name, args, out)
+                elif name == "exec_ssh_batch":
+                    batch_rows = self._rows_for_ssh_batch()
+                    if not batch_rows:
+                        out = "[exec_ssh_batch] 没有勾选且在线的主机"
+                    else:
+                        self._uiq.put(
+                            (
+                                "ssh_stream",
+                                f"\n\n>>> exec_ssh_batch ({len(batch_rows)} hosts)\n>>> "
+                                + str(args.get("command", ""))
+                                + "\n\n",
+                            )
+                        )
+                        out = run_ssh_batch_on_rows(
+                            batch_rows,
+                            str(args.get("command", "")),
+                            stream_cb=lambda t: self._uiq.put(("ssh_stream", t)),
+                            abort_event=self._chat_abort,
+                        )
+                    self._append_ops_md(name, args, out)
+                elif name == "web_verify":
+                    out = web_verify_capture_b64(
+                        str(args.get("url", "")),
+                        str(args.get("wait_until", "load")),
+                        int(args.get("timeout_ms", 30000)),
+                        bool(args.get("full_page", False)),
+                    )
+                    log_out = out if len(out) < 400 else out[:200] + "…[truncated]"
+                    self._append_ops_md(name, args, log_out)
+                elif name == "lan_ops_auto_pipeline":
+                    self._uiq.put(("ssh_stream", "\n\n>>> lan_ops_auto_pipeline (cluster SSH + optional verify)\n\n"))
+                    vurl = str(args.get("verify_url", args.get("verifyUrl", "")))
+                    ttxt, b64shot = _lan_pipeline_core(
+                        str(args.get("command", "")),
+                        vurl,
+                        self.auth_pack_var.get().strip(),
+                    )
+                    out = ttxt if not b64shot else ttxt + "\n[web_verify_png_base64 omitted len=" + str(len(b64shot)) + "]"
+                    self._append_ops_md(name, args, out)
                 else:
                     out = f"unknown tool: {name}"
                 self._uiq.put(("log", f"[tool {name}] {out}"))
@@ -808,16 +2183,16 @@ class AiOpsClientApp:
 
     def _send_vision(self) -> None:
         if not self.logged_in:
-            self._messagebox.showwarning(self._tr("msg.analyze.title"), self._tr("msg.need_login"))
+            self._append_log(self._tr("msg.need_login"), True)
             return
         if not getattr(self, "_current_pil", None):
-            self._messagebox.showinfo(self._tr("msg.analyze.title"), self._tr("msg.need_image"))
+            self._append_log(self._tr("msg.need_image"), True)
             return
         pil_copy = self._current_pil.copy()
         base = self._session_base
         lid = self._session_license_id
         if not base or not lid:
-            self._messagebox.showwarning(self._tr("msg.analyze.title"), self._tr("msg.need_login"))
+            self._append_log(self._tr("msg.need_login"), True)
             return
 
         def work() -> None:
@@ -853,10 +2228,22 @@ class AiOpsClientApp:
         threading.Thread(target=work, daemon=True).start()
 
     def _lock_ui(self, reason: str) -> None:
+        self._stop_ops_ws()
+        try:
+            self._append_log(self._tr("lock.title") + ": " + str(reason), True)
+        except Exception:
+            pass
         self.logged_in = False
         self._session_base = ""
         self._session_license_id = ""
         self._stop_hb.set()
+        self._chat_abort.set()
+        try:
+            self._set_auth_visible(True)
+            self._set_chat_busy_ui(False)
+            self._refresh_connection_info()
+        except Exception:
+            pass
 
         def disable_tree(w: Any) -> None:
             for c in w.winfo_children():
@@ -873,9 +2260,9 @@ class AiOpsClientApp:
             disable_tree(self.root)
         except Exception:
             pass
-        self._messagebox.showerror(self._tr("lock.title"), reason)
 
     def _force_exit(self, reason: str) -> None:
+        self._stop_ops_ws()
         self._stop_hb.set()
         try:
             self.root.withdraw()
@@ -894,6 +2281,11 @@ class AiOpsClientApp:
                     self._append_log(str(text), force_red=bool(red))
                 elif kind == "preview":
                     self._set_preview(rest[0])
+                    if getattr(self, "_preview_nb", None) is not None:
+                        try:
+                            self._preview_nb.select(1)
+                        except Exception:
+                            pass
                 elif kind == "tokens":
                     self._token_balance = int(rest[0])
                     self._refresh_token_label()
@@ -916,12 +2308,47 @@ class AiOpsClientApp:
                     title = str(rest[0]) if rest else self._tr("msg.preflight_fail")
                     lines = rest[1] if len(rest) > 1 else []
                     body = "\n".join(lines) if isinstance(lines, list) else str(lines)
-                    self._messagebox.showerror(title, body + self._tr("preflight.fail.footer"))
+                    self._append_log(title + "\n" + body + self._tr("preflight.fail.footer"), True)
                 elif kind == "runtime_manifest":
                     self._runtime_manifest = rest[0] if rest else {}
                 elif kind == "auth_fail_after_preflight":
                     self._close_preflight_window()
-                    self._messagebox.showerror(self._tr("msg.auth_fail_title"), str(rest[0]) if rest else "")
+                    self._append_log(
+                        self._tr("msg.auth_fail_title") + ": " + (str(rest[0]) if rest else ""),
+                        True,
+                    )
+                elif kind == "cluster_row_status":
+                    rid = int(rest[0]) if rest else 0
+                    ok = bool(rest[1]) if len(rest) > 1 else False
+                    tip = str(rest[2]) if len(rest) > 2 else ""
+                    for r in self._cluster_rows:
+                        if r.get("_rid") == rid:
+                            r["online"] = ok
+                            r["status_tooltip"] = tip
+                            sym = "🟢" if ok else "🔴"
+                            sl = r.get("status_label")
+                            if sl is not None:
+                                sl.configure(text=sym)
+                                self._set_cluster_status_tooltip(sl, tip)
+                            break
+                    self._refresh_cluster_mcp_cache()
+                elif kind == "merge_assets":
+                    items = rest[0] if rest else []
+                    ok_pull = bool(rest[1]) if len(rest) > 1 else False
+                    self._merge_assets_from_server(list(items) if items else [])
+                    if ok_pull and items:
+                        self._append_log(self._tr("assets.sync.pulled", n=len(items)), False)
+                elif kind == "ssh_stream":
+                    if getattr(self, "_preview_nb", None) is not None:
+                        try:
+                            self._preview_nb.select(0)
+                        except Exception:
+                            pass
+                    if getattr(self, "_ssh_term", None) is not None:
+                        self._ssh_term.insert(self._tk.END, str(rest[0]) if rest else "")
+                        self._ssh_term.see(self._tk.END)
+                elif kind == "chat_state":
+                    self._set_chat_busy_ui(bool(rest[0]) if rest else False)
                 elif kind == "auth_ok":
                     self._close_preflight_window()
                     d = rest[0]
@@ -932,11 +2359,15 @@ class AiOpsClientApp:
                     self._refresh_token_label()
                     self.url_hint.configure(text=self._tr("auth.connected", url=self._session_base))
                     self._append_log(self._tr("log.login_ok"))
+                    self._set_auth_visible(False)
+                    self._refresh_connection_info()
                     min_v = d.get("min_v")
                     if min_v and compare_semver(CLIENT_VERSION, str(min_v)) < 0:
                         self._lock_ui(self._tr("msg.need_new_exe"))
                     else:
                         self._start_heartbeat()
+                        self._start_ops_ws()
+                        self._start_pull_server_assets()
         except queue.Empty:
             pass
         self.root.after(120, self._poll_ui)
@@ -945,7 +2376,12 @@ class AiOpsClientApp:
         global _MCP_APP_INSTANCE
         if _MCP_APP_INSTANCE is self:
             _MCP_APP_INSTANCE = None
+        self._stop_ops_ws()
         self._stop_hb.set()
+        try:
+            lv.spawn_cleaner_detached()
+        except Exception:
+            pass
         self.root.destroy()
 
     def run(self) -> None:
@@ -970,8 +2406,6 @@ def compare_semver(client: str, server_min: str) -> int:
 
 
 if __name__ == "__main__":
-    import os
-
     if os.environ.get("AIOPS_MCP_STDIO") == "1":
         if mcp is None:
             sys.stderr.write("FastMCP 不可用，无法以 MCP 模式启动。\n")

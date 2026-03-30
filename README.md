@@ -2,26 +2,33 @@
 
 > Java 后端控权 · Python 桌面端执行 · 大模型 API Key 仅保存在服务端
 
+**英文说明见 [README_EN.md](README_EN.md)。**
+
 ## 项目背景
 
 本仓库实现一套 **AI 自动化运维** 双端架构：**admin_server**（Java / Spring Boot）负责授权、Token 审计、多厂商大模型中继与运维资源下发；**client_exe**（Python / Tkinter）负责截图与视觉分析、对话与工具调用（SSH、本地 runtime 包执行），经 HTTPS 与控端交互。**客户端不包含任何上游 AI API Key**，避免密钥扩散。
+
+**核心卖点**：**内网穿透式执行**（穿透的是控制信令与 AI 流量，集群 SSH / 浏览器验收仍在客户内网落地）、**双控模式**（管理端 `/ops/console/{licenseUuid}` WebSocket 中继远程驱动 EXE 上的 `exec_ssh_batch` / `web_verify`）、**全链路自动验证**（Playwright 截图回传作为部署验收证据）。
 
 ## 功能清单
 
 | 领域 | 说明 |
 |------|------|
-| **截图分析** | `Pillow` + `ImageGrab` 后台截图、支持剪贴板粘贴；按 1080p 画幅压缩、JPEG 质量 85 后 Base64 调用 `/v1/vision`。 |
-| **SSH 指令执行** | `paramiko` 远程执行；返回 **stdout、stderr、exit_code**，便于模型结合 **stderr** 给出修复建议。 |
+| **双控中控台** | 管理端登录后，授权码列表 **「中控台」** 进入 **`/ops/console/{License UUID}`**；左侧客户端在线状态、中间指令、右侧 SSH 日志与浏览器截图卡片。Web 与 EXE 通过 **`/ops/ws/web` / `/ops/ws/client`** 中继 JSON（管理端 Session 鉴权 + 客户端 MAC 与 `requireUsable` 一致）。 |
+| **截图分析 / 左栏布局** | 左栏为 **Notebook**：**「SSH 实时」**（深色终端区，流式 SSH 输出）与 **「截图」**（`Pillow` + `ImageGrab` 截图、剪贴板粘贴、视觉分析）。截图成功后会自动切到截图页。 |
+| **SSH 指令执行** | `paramiko` 远程执行；返回 **stdout、stderr、exit_code**。**对话工具链**（`ssh_execute` / `exec_ssh_batch`）在客户端以 **PTY 流式读取**，左侧 **「SSH 实时」** 页签可**实时**看到回显，并在流式会话期间**将本框键盘输入发往远端**（如 `sudo` 密码）；无会话时该区域视为只读日志。支持 **传送文件（SFTP）** 到集群主机。完整输出写入右侧运维日志与 **本地 `ops_log.md`** 供追溯。 |
 | **Base64 授权码** | 授权码为 `Base64(控端BaseURL \| LicenseUUID)`；解码后自动得到 API 基准地址与 `licenseId`，无需手填服务器。**未设置 `AIOPS_PUBLIC_BASE_URL` 时**，嵌入地址为 **本机局域网 IPv4 + 监听端口**（非浏览器来源 IP）；生产或域名请设置环境变量或 `aiops.public-base-url`。 |
 | **设备绑定** | 登录携带 MAC（`uuid.getnode()`）与机器名（`platform.node()`）；服务端首次绑定，后续 MAC 不一致则拒绝。 |
-| **对话与工具** | `/v1/chat` 代理 OpenAI 兼容接口；支持 **`ssh_execute`**、**`runtime_exec`**（`.runtime` 目录下执行）。 |
+| **对话与工具** | `/v1/chat` 代理 OpenAI 兼容接口；支持 **`ssh_execute`**、**`exec_ssh_batch`**、**`web_verify`**、**`runtime_exec`**（`.runtime` 目录下执行）。发往控端前会在 `messages` 前注入 **本机集群 SSH 摘要**与 **运维约定**（要求模型按 exit_code 校验步骤、失败时给出修复思路；输出摘要与 **`ops_log.md`** 对齐）。**回车发送**对话；可 **附加图片** 或（Windows）**拖拽文件**到附图区/日志区。对话进行中可 **中断** 本轮请求。 |
+| **服务器资产（数据库）** | 控端 **`server_assets`** 表与 **`AuthCode`** 多对一绑定；REST **`/api/assets`**（`licenseId` + **MAC** 鉴权）。字段含 **别名、IP、端口、用户名**；**不在云端存 SSH 密码**（密码仍仅存客户端 **`.aiops` 本地加密**）。客户端登录成功后 **拉取合并** 清单；添加/删除集群行时 **创建/删除** 对应资产记录。 |
 | **心跳与配额** | 约每 30s `/heartbeat`；`revoked` / `quota_exhausted` 时客户端退出；Token 在服务端累加审计。**额度用尽**时服务端将授权码状态置为 **`QUOTA_EXHAUSTED`**，自动拒绝 `/auth`、对话与视觉（与作废一致地「停服」）。 |
 | **授权码期限** | 自**生成时刻**起按 **小时** 失效：管理端默认 **6 小时**，表单可选手动 **1～24 小时**（最长一天）。配置：`aiops.auth-code.default-validity-hours`（**`AIOPS_AUTH_DEFAULT_HOURS`**）、`aiops.auth-code.max-validity-hours`（**`AIOPS_AUTH_MAX_HOURS`**，默认 24）。 |
+| **管理端实时刷新** | 授权码列表页每 **5 秒**自动拉取最新设备状态（在线/离线、机器名、IP、MAC、心跳、额度、**累计消耗**、**创建时间**），默认无需手动刷新页面。**「中控台」** 仅当设备 **在线**（心跳窗口内）可点；离线置灰；详情弹窗展示累计消耗与创建时间。**「重置消耗」** 只清零周期内已用量，**不重置累计消耗**（`lifetime_used_tokens`）。 |
 | **界面语言** | **管理端** Thymeleaf + `messages*.properties`（默认/简中/英），`MessageSource` 使用 **`ReloadableResourceBundleMessageSource`** + **`classpath:messages`**、UTF-8；页眉切换 **中文 / English**（`?lang=zh_CN` \| `en`，写入 Session）。**客户端** 顶栏语言下拉，偏好写入 **`.aiops/ui-locale.txt`**（`ui_i18n.py`）。 |
 | **厂商线路** | 新增 AI 线路时 **Base URL** 提供**主流云 / API 机构**下拉（OpenAI、DeepSeek、通义、混元、Groq、OpenRouter 等），选定后自动填入文本框；**自定义**用于 Azure 资源域名、自建网关等。 |
 | **环境预检与下发** | 登录前预检（系统 DLL、网络、`/api/sys/manifest`）；缺失组件可流式下载至 `.runtime/`；支持按需热加载。 |
-| **MCP 与 UI 自动化验收** | 原生 **Browser-use 级**能力：`FastMCP("OpsPro-Agent")` 提供 **`web_verify`**（Playwright 打开页面、截图 PNG → Base64 供模型分析）、**`exec_ssh_batch`**（主界面「集群 SSH」多选主机 + `ThreadPoolExecutor` 并发 SSH）；**`ssh_execute`** 同步带授权校验。所有工具先校验 **`auth_code`**（`/heartbeat`）。本机需 `pip install playwright` 且执行 **`playwright install chromium`**。stdio 模式：环境变量 **`AIOPS_MCP_STDIO=1`**。 |
-| **管理端** | Thymeleaf：授权码、AI 厂商、**中英双语**、Failover；SQLite 持久化。 |
+| **MCP 与 UI 自动化验收** | 原生 **Browser-use 级**能力：`FastMCP("OpsPro-Agent")` 提供 **`web_verify`**、**`exec_ssh_batch`** / **`cluster-exec`**、**`list-servers`** / **`list_servers`**、**`test-servers`**、**`probe-server`**、**`execute-command`** 等；GUI 默认启动 **SSE**，监听 **`AIOPS_MCP_BIND`**（默认 **`0.0.0.0`**）+ **`AIOPS_MCP_PORT`**（默认 **8765**），界面展示的地址为 **`http://<本机局域网IP>:端口/sse`**（便于局域网其他机器连接，而非仅 127.0.0.1）。可用 **`AIOPS_MCP_SSE=0`** 关闭。所有工具先校验 **`auth_code`**（`/heartbeat`）。stdio：**`AIOPS_MCP_STDIO=1`**。本机需 `pip install playwright` 且执行 **`playwright install chromium`**；可选 **`windnd`**（Windows）支持拖拽图片到附图区。 |
+| **管理端** | Thymeleaf：授权码、AI 厂商、**中英双语**、Failover；支持「新生成授权码」与列表行**一键复制授权码**；SQLite 持久化。 |
 
 ## 架构
 
@@ -90,19 +97,24 @@ mvn spring-boot:run
    - **API Key**（**仅存数据库**，勿写入客户端或仓库）
    - **默认模型 ID**（如 `gpt-4o-mini`）
    - **排序 / 启用**：多线路按顺序 Failover
+4. 登录后在 **授权码列表** 可直接复制整段授权码；设备状态默认按 **5 秒**自动刷新（首次升级前端后若浏览器缓存旧脚本，按一次 `Ctrl+F5`）。
 
 ### 3. 客户端使用
 
 1. 在管理页 **生成授权码**（未设置环境变量时嵌入本机局域网地址；设置 `AIOPS_PUBLIC_BASE_URL` 则用该基址）
 2. 运行 Python 客户端，粘贴整段 Base64，点击 **「登录并自检」**
+3. 登录成功后客户端会从控端 **同步该授权码下的服务器资产**（若有）到「集群」列表；在界面新增/删除主机也会 **写回控端数据库**（仅元数据，密码不落库）。登录成功后 **授权码输入行会隐藏**；底部展示 **本机 IP** 与 **SSH 集群摘要**（不展示控端 URL，避免暴露管理端地址）。
 
-### 4. 打包 Python EXE（Windows）
+### 4. Playwright 浏览器环境（web_verify）
 
-```bash
-cd client_exe
-pip install -r requirements.txt
-pyinstaller --onefile --noconsole --name "AI_Ops_Pro_v2.0" --collect-all fastmcp --hidden-import runtime_env AI_Ops_Client_v1.0.py
-```
+在 `client_exe` 目录执行依赖安装后，任选其一：
+
+- **Windows**：`powershell -ExecutionPolicy Bypass -File install_playwright_env.ps1`
+- **Linux / macOS**：`bash install_playwright_env.sh`
+
+### 5. 打包 Python EXE（Windows）
+
+以源码 **`AI_Ops_Client_v1.0.py` 文件顶部注释** 中的 **PyInstaller** 命令为准（包含 `fastmcp`、`playwright`、`cryptography`、`websocket-client`、`cleaner.py` 等）。
 
 单文件打包时资源路径需兼容 **`sys._MEIPASS`**（代码中已处理）。
 
@@ -110,9 +122,10 @@ pyinstaller --onefile --noconsole --name "AI_Ops_Pro_v2.0" --collect-all fastmcp
 
 ```
 AIOps/
-├── admin_server/       # Spring Boot 控端、JPA、SQLite、Thymeleaf、/api/sys 运行时下发
-├── client_exe/         # Tkinter 客户端、runtime_env 预检与下载
+├── admin_server/       # Spring Boot 控端、JPA、SQLite、Thymeleaf、WebSocket 双控中继、/api/sys 运行时下发
+├── client_exe/         # Tkinter 客户端、runtime_env、local_vault、server_assets_api（资产同步）、cleaner
 ├── README.md
+├── README_EN.md        # 英文说明
 └── DEVELOPMENT_LOG.md  # 技术档案（供开发与 AI 维护）
 ```
 

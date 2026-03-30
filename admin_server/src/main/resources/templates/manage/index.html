@@ -30,6 +30,33 @@
         input[type="number"], textarea { background: #0f1419; border: 1px solid #2d3a4f; color: #e7ecf3; padding: 0.4rem; border-radius: 6px; }
         textarea { width: 100%; min-height: 4rem; font-family: monospace; font-size: 0.75rem; box-sizing: border-box; }
         .mono { font-family: ui-monospace, monospace; font-size: 0.75rem; word-break: break-all; }
+        .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.5rem; }
+        .copy-tools, .copy-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+        .copy-status { font-size: 0.75rem; color: #8b9bb4; min-height: 1em; }
+        .copy-inline button { white-space: nowrap; }
+        .btn-ops-disabled {
+            background: #30363d !important;
+            color: #8b9bb4 !important;
+            cursor: not-allowed;
+            pointer-events: none;
+            opacity: 0.85;
+        }
+        .btn-ghost { background: #21262d; color: #e7ecf3; }
+        .modal-overlay {
+            display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 1000;
+            align-items: center; justify-content: center; padding: 1rem;
+        }
+        .modal-overlay.open { display: flex; }
+        .modal-box {
+            background: #1a2332; border: 1px solid #2d3a4f; border-radius: 10px; padding: 1.25rem;
+            max-width: 28rem; width: 100%; box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+        }
+        .modal-box h3 { margin: 0 0 1rem; font-size: 1rem; }
+        .modal-box dl { margin: 0; font-size: 0.875rem; }
+        .modal-box dt { color: #8b9bb4; margin-top: 0.65rem; }
+        .modal-box dt:first-child { margin-top: 0; }
+        .modal-box dd { margin: 0.2rem 0 0; font-family: ui-monospace, monospace; }
+        .modal-actions { margin-top: 1rem; text-align: right; }
     </style>
 </head>
 <body>
@@ -48,8 +75,19 @@
 </header>
 
 <div class="card" th:if="${generatedPack != null}">
-    <strong th:text="#{codes.generated_title}">Pack</strong>
-    <textarea readonly th:text="${generatedPack}"></textarea>
+    <div class="section-head">
+        <strong th:text="#{codes.generated_title}">Pack</strong>
+        <div class="copy-tools">
+            <button type="button"
+                    class="btn btn-muted"
+                    data-copy-target="generatedPack"
+                    data-copy-status="generatedPackCopyStatus"
+                    th:attr="data-copy-success=#{codes.copy.generated_success},data-copy-failure=#{codes.copy.failed}"
+                    th:text="#{codes.btn.copy_pack}">复制授权码</button>
+            <span id="generatedPackCopyStatus" class="copy-status" aria-live="polite"></span>
+        </div>
+    </div>
+    <textarea id="generatedPack" readonly th:text="${generatedPack}"></textarea>
 </div>
 
 <div class="card">
@@ -73,6 +111,11 @@
 </div>
 
 <div class="card" style="overflow:auto;">
+    <div class="section-head" style="margin-bottom:0.75rem;">
+        <strong th:text="#{codes.live_title}">Live</strong>
+        <span id="autoRefreshState" class="copy-status"
+              th:text="#{codes.auto_refresh.hint(${autoRefreshSeconds})}">Auto refresh</span>
+    </div>
     <table>
         <thead>
         <tr>
@@ -85,14 +128,24 @@
             <th th:text="#{codes.th.mac}">MAC</th>
             <th th:text="#{codes.th.usage}">U</th>
             <th th:text="#{codes.th.heartbeat}">Hb</th>
+            <th th:text="#{codes.th.details}">Details</th>
+            <th th:text="#{codes.th.ops}">Ops</th>
             <th th:text="#{codes.th.actions}">Ac</th>
         </tr>
         </thead>
-        <tbody>
+        <tbody id="codesTableBody">
         <tr th:each="c : ${codes}"
             th:with="online=${c.lastHeartbeat != null and T(java.time.Duration).between(c.lastHeartbeat, now).getSeconds() le onlineSeconds}">
             <td th:text="${c.id}">1</td>
-            <td class="mono" th:text="${c.code}">uuid</td>
+            <td class="mono">
+                <div class="copy-inline">
+                    <span th:text="${c.code}">uuid</span>
+                    <button type="button"
+                            class="btn btn-muted"
+                            th:attr="data-copy-text=${authPacks[c.id]},data-copy-success=#{codes.copy.generated_success},data-copy-failure=#{codes.copy.failed}"
+                            th:text="#{codes.btn.copy_pack}">复制授权码</button>
+                </div>
+            </td>
             <td th:classappend="${c.status == 'REVOKED'} ? 'revoked' : (${c.status == 'QUOTA_EXHAUSTED'} ? 'quota' : '')" th:text="${c.status}">ACTIVE</td>
             <td th:classappend="${online} ? 'on' : 'off'" th:text="${online} ? #{codes.online} : #{codes.offline}">—</td>
             <td th:text="${c.lastComputerName ?: '—'}">—</td>
@@ -105,6 +158,17 @@
                 </div>
             </td>
             <td class="mono" th:text="${c.lastHeartbeat != null} ? ${#temporals.format(c.lastHeartbeat, 'yyyy-MM-dd HH:mm:ss')} : '—'">—</td>
+            <td>
+                <button type="button" class="btn btn-ghost btn-details"
+                        th:attr="data-lifetime=${c.lifetimeUsedTokens},data-created=${c.createdAt != null ? #temporals.format(c.createdAt, 'yyyy-MM-dd HH:mm:ss') : ''}"
+                        th:text="#{codes.btn.details}">详情</button>
+            </td>
+            <td>
+                <a th:if="${online}" class="btn btn-primary" style="background:#238636;color:#fff;text-decoration:none;display:inline-block;padding:0.35rem 0.65rem;border-radius:6px;font-size:0.8rem;"
+                   th:href="@{/ops/console/{code}(code=${c.code})}" th:text="#{codes.btn.ops_console}">Ops</a>
+                <span th:unless="${online}" class="btn btn-primary btn-ops-disabled"
+                      th:text="#{codes.btn.ops_console}" th:title="#{codes.ops_console_offline_hint}">Ops</span>
+            </td>
             <td>
                 <form class="inline" th:action="@{/manage/auth-codes/{id}/revoke(id=${c.id})}" method="post"
                       th:onsubmit="|return confirm([[#{codes.confirm.revoke}]])|;">
@@ -119,5 +183,302 @@
         </tbody>
     </table>
 </div>
+
+<div id="codeDetailModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="codeDetailModalTitle">
+    <div class="modal-box">
+        <h3 id="codeDetailModalTitle" th:text="#{codes.details.title}">详情</h3>
+        <dl>
+            <dt th:text="#{codes.details.lifetime}">累计消耗</dt>
+            <dd id="codeDetailLifetime">—</dd>
+            <dt th:text="#{codes.details.created}">创建时间</dt>
+            <dd id="codeDetailCreated">—</dd>
+        </dl>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-muted" id="codeDetailModalClose" th:text="#{codes.details.close}">关闭</button>
+        </div>
+    </div>
+</div>
+
+<script th:inline="javascript">
+    window.manageConfig = {
+        refreshMs: /*[[${autoRefreshMs}]]*/ 5000,
+        texts: {
+            online: /*[[#{codes.online}]]*/ 'Online',
+            offline: /*[[#{codes.offline}]]*/ 'Offline',
+            copyPack: /*[[#{codes.btn.copy_pack}]]*/ 'Copy auth pack',
+            revoke: /*[[#{codes.btn.revoke}]]*/ 'Revoke',
+            reset: /*[[#{codes.btn.reset}]]*/ 'Reset usage',
+            confirmRevoke: /*[[#{codes.confirm.revoke}]]*/ 'Revoke this code?',
+            confirmReset: /*[[#{codes.confirm.reset}]]*/ 'Reset consumed tokens?',
+            copySuccess: /*[[#{codes.copy.generated_success}]]*/ 'Copied',
+            copyFailed: /*[[#{codes.copy.failed}]]*/ 'Copy failed',
+            refreshUpdating: /*[[#{codes.auto_refresh.updating}]]*/ 'Refreshing...',
+            refreshUpdated: /*[[#{codes.auto_refresh.updated}]]*/ 'Updated',
+            refreshFailed: /*[[#{codes.auto_refresh.failed}]]*/ 'Refresh failed',
+            opsConsole: /*[[#{codes.btn.ops_console}]]*/ 'Ops console',
+            detailsTitle: /*[[#{codes.details.title}]]*/ 'Details',
+            detailsLifetime: /*[[#{codes.details.lifetime}]]*/ 'Lifetime',
+            detailsCreated: /*[[#{codes.details.created}]]*/ 'Created',
+            detailsClose: /*[[#{codes.details.close}]]*/ 'Close',
+            detailsBtn: /*[[#{codes.btn.details}]]*/ 'Details',
+            opsOfflineHint: /*[[#{codes.ops_console_offline_hint}]]*/ 'Offline'
+        }
+    };
+</script>
+<script>
+    document.addEventListener('DOMContentLoaded', function () {
+        const config = window.manageConfig || {};
+        const texts = config.texts || {};
+        const refreshMs = Number(config.refreshMs || 5000);
+        const tableBody = document.getElementById('codesTableBody');
+        const refreshState = document.getElementById('autoRefreshState');
+        let refreshInFlight = false;
+
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replaceAll('&', '&amp;')
+                .replaceAll('<', '&lt;')
+                .replaceAll('>', '&gt;')
+                .replaceAll('"', '&quot;')
+                .replaceAll("'", '&#39;');
+        }
+
+        function updateRefreshState(text) {
+            if (refreshState) {
+                refreshState.textContent = text;
+            }
+        }
+
+        function statusClass(status) {
+            if (status === 'REVOKED') {
+                return 'revoked';
+            }
+            if (status === 'QUOTA_EXHAUSTED') {
+                return 'quota';
+            }
+            return '';
+        }
+
+        function safeText(value) {
+            const text = (value || '').trim();
+            return text ? escapeHtml(text) : '&mdash;';
+        }
+
+        function buildRowHtml(row) {
+            const id = Number(row.id || 0);
+            const code = row.code || '';
+            const authPack = row.authPack || '';
+            const status = row.status || '';
+            const online = Boolean(row.online);
+            const onlineText = online ? (texts.online || 'Online') : (texts.offline || 'Offline');
+            const onlineClass = online ? 'on' : 'off';
+            const used = Number(row.usedTokens || 0);
+            const total = Number(row.totalQuota || 0);
+            const width = Math.max(0, Math.min(100, Number(row.usageWidth || 0)));
+            const heartbeat = row.lastHeartbeatText ? escapeHtml(row.lastHeartbeatText) : '&mdash;';
+            const opsLabel = texts.opsConsole || 'Ops console';
+            const opsOfflineTitle = texts.opsOfflineHint || '';
+            const detailsLabel = texts.detailsBtn || 'Details';
+            const lifetimeVal = String(row.lifetimeUsedTokens != null ? row.lifetimeUsedTokens : 0);
+            const createdRaw = row.createdAtText ? String(row.createdAtText) : '';
+            const confirmRevoke = texts.confirmRevoke || 'Revoke this code?';
+            const confirmReset = texts.confirmReset || 'Reset consumed tokens?';
+
+            const opsCell = online
+                ? '<a class="btn btn-primary" style="background:#238636;color:#fff;text-decoration:none;display:inline-block;padding:0.35rem 0.65rem;border-radius:6px;font-size:0.8rem;" href="/ops/console/' + escapeHtml(code) + '">' +
+                escapeHtml(opsLabel) + '</a>'
+                : '<span class="btn btn-primary btn-ops-disabled" title="' + escapeHtml(opsOfflineTitle) + '">' + escapeHtml(opsLabel) + '</span>';
+
+            return '<tr>' +
+                '<td>' + id + '</td>' +
+                '<td class="mono">' +
+                '<div class="copy-inline">' +
+                '<span>' + escapeHtml(code) + '</span>' +
+                '<button type="button" class="btn btn-muted" ' +
+                'data-copy-text="' + escapeHtml(authPack) + '" ' +
+                'data-copy-success="' + escapeHtml(texts.copySuccess || 'Copied') + '" ' +
+                'data-copy-failure="' + escapeHtml(texts.copyFailed || 'Copy failed') + '">' +
+                escapeHtml(texts.copyPack || 'Copy auth pack') +
+                '</button>' +
+                '</div>' +
+                '</td>' +
+                '<td class="' + statusClass(status) + '">' + escapeHtml(status) + '</td>' +
+                '<td class="' + onlineClass + '">' + escapeHtml(onlineText) + '</td>' +
+                '<td>' + safeText(row.lastComputerName) + '</td>' +
+                '<td class="mono">' + safeText(row.lastIp) + '</td>' +
+                '<td class="mono">' + safeText(row.bindMac) + '</td>' +
+                '<td>' +
+                '<span>' + used + ' / ' + total + '</span>' +
+                '<div class="bar"><i style="width:' + width + '%"></i></div>' +
+                '</td>' +
+                '<td class="mono">' + heartbeat + '</td>' +
+                '<td>' +
+                '<button type="button" class="btn btn-ghost btn-details" data-lifetime="' + escapeHtml(lifetimeVal) + '" data-created="' + escapeHtml(createdRaw) + '">' +
+                escapeHtml(detailsLabel) +
+                '</button>' +
+                '</td>' +
+                '<td>' + opsCell + '</td>' +
+                '<td>' +
+                '<form class="inline" action="/manage/auth-codes/' + id + '/revoke" method="post" data-confirm="' + escapeHtml(confirmRevoke) + '">' +
+                '<button type="submit" class="btn-danger">' + escapeHtml(texts.revoke || 'Revoke') + '</button>' +
+                '</form> ' +
+                '<form class="inline" action="/manage/auth-codes/' + id + '/reset-usage" method="post" data-confirm="' + escapeHtml(confirmReset) + '">' +
+                '<button type="submit" class="btn-muted">' + escapeHtml(texts.reset || 'Reset usage') + '</button>' +
+                '</form>' +
+                '</td>' +
+                '</tr>';
+        }
+
+        async function copyText(text) {
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(text);
+                return;
+            }
+            const helper = document.createElement('textarea');
+            helper.value = text;
+            helper.setAttribute('readonly', '');
+            helper.style.position = 'fixed';
+            helper.style.top = '-9999px';
+            document.body.appendChild(helper);
+            helper.focus();
+            helper.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(helper);
+            if (!ok) {
+                throw new Error('copy failed');
+            }
+        }
+
+        document.addEventListener('click', async function (event) {
+            const button = event.target.closest('[data-copy-target], [data-copy-text]');
+            if (!button) {
+                return;
+            }
+            const originalLabel = button.textContent;
+            const targetId = button.getAttribute('data-copy-target');
+            let text = button.getAttribute('data-copy-text');
+            if ((!text || !text.trim()) && targetId) {
+                const target = document.getElementById(targetId);
+                if (target) {
+                    text = 'value' in target ? target.value : target.textContent;
+                }
+            }
+            text = (text || '').trim();
+            if (!text) {
+                return;
+            }
+
+            const successText = button.getAttribute('data-copy-success') || 'Copied';
+            const failureText = button.getAttribute('data-copy-failure') || 'Copy failed';
+            const statusId = button.getAttribute('data-copy-status');
+            const status = statusId ? document.getElementById(statusId) : null;
+
+            try {
+                await copyText(text);
+                if (status) {
+                    status.textContent = successText;
+                    window.setTimeout(function () {
+                        status.textContent = '';
+                    }, 1800);
+                } else {
+                    button.textContent = successText;
+                    window.setTimeout(function () {
+                        button.textContent = originalLabel;
+                    }, 1800);
+                }
+            } catch (error) {
+                if (status) {
+                    status.textContent = failureText;
+                    window.setTimeout(function () {
+                        status.textContent = '';
+                    }, 2400);
+                } else {
+                    button.textContent = failureText;
+                    window.setTimeout(function () {
+                        button.textContent = originalLabel;
+                    }, 2400);
+                }
+            }
+        });
+
+        document.addEventListener('submit', function (event) {
+            const form = event.target.closest('form[data-confirm]');
+            if (!form) {
+                return;
+            }
+            const message = form.getAttribute('data-confirm') || '';
+            if (message && !window.confirm(message)) {
+                event.preventDefault();
+            }
+        });
+
+        async function refreshLiveRows() {
+            if (!tableBody || refreshInFlight || document.visibilityState !== 'visible') {
+                return;
+            }
+            refreshInFlight = true;
+            updateRefreshState(texts.refreshUpdating || 'Refreshing...');
+            try {
+                const response = await fetch('/manage/auth-codes/live', {
+                    method: 'GET',
+                    headers: { 'Accept': 'application/json' },
+                    credentials: 'same-origin'
+                });
+                const contentType = response.headers.get('Content-Type') || '';
+                if (!response.ok || !contentType.includes('application/json')) {
+                    throw new Error('bad response');
+                }
+                const data = await response.json();
+                const rows = Array.isArray(data.rows) ? data.rows : [];
+                tableBody.innerHTML = rows.map(buildRowHtml).join('');
+                const timeText = new Date().toLocaleTimeString();
+                updateRefreshState((texts.refreshUpdated || 'Updated') + ' ' + timeText);
+            } catch (error) {
+                updateRefreshState(texts.refreshFailed || 'Refresh failed');
+            } finally {
+                refreshInFlight = false;
+            }
+        }
+
+        window.setInterval(refreshLiveRows, refreshMs);
+
+        const detailModal = document.getElementById('codeDetailModal');
+        const detailClose = document.getElementById('codeDetailModalClose');
+        function closeDetailModal() {
+            if (detailModal) {
+                detailModal.classList.remove('open');
+            }
+        }
+        document.addEventListener('click', function (e) {
+            const detailBtn = e.target.closest('.btn-details');
+            if (detailBtn) {
+                const lt = document.getElementById('codeDetailLifetime');
+                const cr = document.getElementById('codeDetailCreated');
+                if (lt) {
+                    lt.textContent = detailBtn.getAttribute('data-lifetime') || '0';
+                }
+                if (cr) {
+                    const raw = (detailBtn.getAttribute('data-created') || '').trim();
+                    cr.textContent = raw || '—';
+                }
+                if (detailModal) {
+                    detailModal.classList.add('open');
+                }
+                return;
+            }
+            if (e.target === detailModal) {
+                closeDetailModal();
+            }
+        });
+        if (detailClose) {
+            detailClose.addEventListener('click', closeDetailModal);
+        }
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') {
+                closeDetailModal();
+            }
+        });
+    });
+</script>
 </body>
 </html>

@@ -24,6 +24,12 @@ client_exe/build/
 # IDE（可选个人配置）
 .idea/
 
+# 管理端本地运行日志（勿提交）
+admin_server/*.log
+
+# 客户端本地密钥与运维日志（勿提交）
+client_exe/.aiops/
+
 # 系统
 .DS_Store
 Thumbs.db

@@ -1,0 +1,114 @@
+# AI-Ops Pro
+
+> Java control plane · Python desktop execution · Upstream AI API keys stay on the server only
+
+## Background
+
+This repo implements an **AI-assisted ops** split architecture: **admin_server** (Java / Spring Boot) handles licensing, token accounting, multi-provider LLM relay, and artifact distribution; **client_exe** (Python / Tkinter) performs screenshots, chat, and tool calls (SSH, local runtime bundles) over HTTPS.**The desktop client never embeds upstream AI API keys**, limiting secret sprawl.
+
+## Highlights
+
+| Area | Description |
+|------|-------------|
+| **Intranet penetration** | The client talks to the control plane over HTTPS; cluster SSH and Playwright checks run **inside the customer network**. The ops console triggers the same tools on the EXE through a **WebSocket relay** (no passwords stored in the cloud DB). |
+| **Dual-control mode** | After signing in to `/manage`, open **`/ops/console/{licenseUuid}`** (**Ops console** only enabled when the device is **online** in the heartbeat window). The page shows client presence and relays **exec_ssh_batch** / **web_verify** to the logged-in EXE. |
+| **E2E validation** | **`web_verify`** uses **Playwright (Chromium)** on the client to open a URL and return a **PNG (base64)** as visual proof; **`exec_ssh_batch`** runs a command on every **enabled + online** host in the cluster list (checkbox + green status). |
+| **Volatile credentials** | SSH passwords can be stored **only locally** under `.aiops/` with **Fernet + machine-derived key** (`local_vault.py`). Heartbeats **touch** the ciphertext mtime; on exit a **`cleaner.py`** helper deletes stale files. The server DB remains an **asset / license index only**. |
+| **Live SSH / screenshots** | Left pane uses a **tabbed notebook**: **Live SSH** (dark terminal-style view with **streaming** PTY output for `ssh_execute` / `exec_ssh_batch` during chat; **keystrokes in that pane are sent to the remote session** when streaming, e.g. `sudo` passwords; read-only when idle) and **Screenshot** (Pillow + ImageGrab, clipboard, vision). **Send file (SFTP)** uploads to a cluster host. New captures switch to the screenshot tab. |
+| **Base64 auth pack** | `Base64(controlPlaneBaseUrl \| licenseUuid)`; decodes to API base + `licenseId`. |
+| **Device binding** | First login binds MAC; later mismatch is rejected. |
+| **Chat & tools** | `/v1/chat` with **`ssh_execute`**, **`exec_ssh_batch`**, **`web_verify`**, **`runtime_exec`**. Each request prepends **system** messages: **cluster SSH summary** and **ops discipline** (verify exit codes, suggest fixes, align with local **`ops_log.md`**). **Enter** sends chat; **attach images** or (Windows) **drag-and-drop** onto the attachment/log areas; **Interrupt** cancels the current chat round. Full tool output is also appended under **`.aiops/ops_log.md`**. |
+| **Server assets (DB)** | Table **`server_assets`** is bound to **`AuthCode`**. REST **`/api/assets`** ( **`licenseId` + MAC** ). Stores **alias, IP, port, username** only — **SSH passwords never go to the server** (Fernet vault under **`.aiops`** on the client). After login the client **pulls and merges** assets; add/remove cluster rows **create/delete** rows in the control plane. |
+| **FastMCP / SSE** | GUI starts **SSE** on **`AIOPS_MCP_BIND`** (default **`0.0.0.0`**) + **`AIOPS_MCP_PORT`** (default **8765**). The URL shown in the UI is **`http://<LAN IP>:port/sse`** (not 127.0.0.1) so other machines on the LAN can connect. Disable with **`AIOPS_MCP_SSE=0`**. Optional **`windnd`** on Windows for drag-and-drop images. **`AIOPS_MCP_STDIO=1`** runs **OpsPro-Agent** over stdio. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Client["Python client"]
+    UI[UI / screenshots]
+    RUN[SSH / Playwright]
+  end
+  subgraph Server["Java admin_server"]
+    API[REST + WS relay]
+    DB[(SQLite)]
+    GW[Multi-provider gateway]
+  end
+  subgraph AI["Upstream AI"]
+    LLM[OpenAI-compatible API]
+  end
+  UI -->|HTTPS| API
+  RUN -->|HTTPS| API
+  API --> DB
+  API --> GW
+  GW -->|Bearer key server-side only| LLM
+```
+
+## Quick start
+
+### Requirements
+
+- **Backend**: JDK 17+, Maven 3.8+
+- **Client**: Python 3.10+ (Windows recommended for the GUI)
+
+### 1. Run the Java server
+
+```bash
+cd admin_server
+export ADMIN_USER=admin
+export ADMIN_PASS=your-console-password
+# Optional: export AIOPS_PUBLIC_BASE_URL=https://api.example.com
+mvn spring-boot:run
+```
+
+Open **http://localhost:8080**; SQLite file **`aiops.db`** is created in the process working directory.
+
+### 2. Configure AI providers (keys stay in the DB)
+
+1. Open **`http://localhost:8080/manage/login`** (use **`?lang=en`** or **`?lang=zh_CN`**).
+2. Sign in with **`ADMIN_USER`** / **`ADMIN_PASS`**.
+3. Add at least one provider: **Base URL**, **API Key**, **model ID**, enable + sort order for failover.
+
+### 3. Desktop client
+
+1. Generate an auth code on the manage page and copy the Base64 pack.
+2. Run the Python app, paste the pack, and complete preflight + login.
+3. After login, **server assets** for that license are **fetched from the server** and merged into the cluster list; adding/removing rows **syncs metadata** to **`/api/assets`** (passwords stay local). The **auth pack row is hidden** after login; a **status bar** shows this PC IP and cluster SSH summary (no control-plane URL advertised).
+4. Cluster rows: **checkbox**, **TCP/SSH probe**, **green/red** lamp; chat batch execution uses **enabled + online** hosts only.
+5. **Manage console**: license list auto-refreshes; **Details** shows **lifetime token consumption** (not cleared by “reset usage”) and **created time**; **Ops console** requires **online** status.
+
+### 4. Dual-control console
+
+1. Stay logged in to `/manage`.
+2. Click **Ops console** on a license row (or go to **`/ops/console/{licenseUuid}`**).
+3. With the EXE online, the relay connects; send **cluster SSH** or **browser verify** commands.
+
+### 5. Browser automation (Playwright)
+
+```bash
+cd client_exe
+pip install -r requirements.txt
+# Windows PowerShell:
+powershell -ExecutionPolicy Bypass -File install_playwright_env.ps1
+# Linux / macOS:
+bash install_playwright_env.sh
+```
+
+### 6. PyInstaller (Windows example)
+
+See the **`pyinstaller`** comment at the top of **`AI_Ops_Client_v1.0.py`** for the current recommended flags (includes `fastmcp`, `playwright`, `cryptography`, `websocket`, `cleaner.py`, etc.).
+
+## Repository layout
+
+```
+aiops/
+├── admin_server/     # Spring Boot, JPA, SQLite, Thymeleaf, WebSocket ops relay
+├── client_exe/       # Tkinter client, runtime_env, local_vault, server_assets_api, cleaner
+├── README.md         # Chinese
+├── README_EN.md      # English
+└── DEVELOPMENT_LOG.md
+```
+
+## License / disclaimer
+
+Sample code is for learning and research; production use requires your own security, compliance, and auditing.
