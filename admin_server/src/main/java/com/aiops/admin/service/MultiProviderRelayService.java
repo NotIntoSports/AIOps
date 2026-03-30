@@ -77,16 +77,23 @@ public class MultiProviderRelayService {
         ObjectNode sys = merged.addObject();
         sys.put("role", "system");
         sys.put("content",
-                "You are an enterprise IT / AIOps assistant. Prefer safe, read-only diagnostics first. "
+                "You are an enterprise IT / AIOps assistant behaving like a senior Linux SRE. Prefer safe, read-only diagnostics first. "
                         + "When the user needs remote execution, call ssh_execute for a single host, "
                         + "or exec_ssh_batch to run the same command on all enabled-and-online hosts in the client cluster list (no confirmation). "
                         + "When the user asks to upload a local file from client disk to a server, call upload_local_file directly. "
+                        + "When dependencies/plugins are missing on the desktop client, call client_install_deps to install Python packages "
+                        + "and optionally Playwright Chromium automatically before retrying tasks. "
+                        + "For package installation, detect OS/distro/package-manager first, then choose optimized commands for apt/yum/dnf. "
+                        + "If runtime is slow or appears stalled, proactively optimize by adding timeout/retry options, switching mirrors, splitting long install chains into phases, "
+                        + "and emitting progress checkpoints. "
+                        + "If you see sudo password waits, dpkg/rpm lock contention, DNS/repo failures, or connection resets, diagnose root cause and execute fallback plans instead of waiting silently. "
                         + "Avoid probe commands that falsely fail on no-match exit codes (like plain grep); "
                         + "prefer structured output (e.g., docker --format) with rg, or use '|| true' for probe-only checks. "
                         + "Use web_verify to open a URL with headless Chromium and return a PNG screenshot (base64) for visual proof of deployment. "
                         + "Use lan_ops_auto_pipeline on the desktop client to run exec_ssh_batch on enabled-online cluster hosts and then web_verify in one step (no confirmations). "
                         + "Always read stderr lines in the tool output; they often explain failures "
-                        + "(permission denied, connection refused, command not found) and suggest concrete fixes.");
+                        + "(permission denied, connection refused, command not found) and suggest concrete fixes. "
+                        + "At each phase boundary, summarize what is done, what failed, and next step.");
         if (messages != null && messages.isArray()) {
             for (JsonNode m : messages) {
                 merged.add(m);
@@ -204,6 +211,7 @@ public class MultiProviderRelayService {
         addSshExecuteTool(tools);
         addExecSshBatchTool(tools);
         addUploadLocalFileTool(tools);
+        addClientInstallDepsTool(tools);
         addWebVerifyTool(tools);
         addLanOpsAutoPipelineTool(tools);
         addRuntimeExecTool(tools);
@@ -337,6 +345,35 @@ public class MultiProviderRelayService {
         req.add("artifact_id");
         req.add("command_line");
         params.set("required", req);
+        fn.set("parameters", params);
+    }
+
+    private void addClientInstallDepsTool(ArrayNode tools) {
+        ObjectNode tool = tools.addObject();
+        tool.put("type", "function");
+        ObjectNode fn = tool.putObject("function");
+        fn.put("name", "client_install_deps");
+        fn.put("description", "Install or upgrade dependencies on the desktop client itself. "
+                + "Use for missing Python libraries/plugins and optional Playwright Chromium setup.");
+        ObjectNode params = mapper.createObjectNode();
+        params.put("type", "object");
+        ObjectNode props = mapper.createObjectNode();
+        ObjectNode arr = mapper.createObjectNode();
+        arr.put("type", "array");
+        arr.set("items", mapper.valueToTree(Map.of("type", "string")));
+        arr.put("description", "Python package names to install via pip, e.g. ['paramiko','playwright']");
+        props.set("packages", arr);
+        props.set("install_playwright_chromium", mapper.valueToTree(Map.of(
+                "type", "boolean",
+                "description", "Also run playwright install chromium",
+                "default", false
+        )));
+        props.set("timeout_sec", mapper.valueToTree(Map.of(
+                "type", "integer",
+                "description", "Timeout for each install step in seconds",
+                "default", 1800
+        )));
+        params.set("properties", props);
         fn.set("parameters", params);
     }
 

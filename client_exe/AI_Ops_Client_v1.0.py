@@ -17,6 +17,7 @@ import os
 import platform
 import queue
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -44,7 +45,7 @@ except ImportError:
     paramiko = None  # type: ignore
 
 CLIENT_VERSION = "2.2"
-SESSION_STATE_VERSION = 1
+SESSION_STATE_VERSION = 2
 
 # 对话工具链中正在执行的 SSH，用于「中断」时强制 close 以跳出 sudo 等阻塞
 _ACTIVE_SSH_CLIENT: Any = None
@@ -240,6 +241,63 @@ def _sftp_put_impl(
             t.close()
         except Exception:
             pass
+
+
+def _install_client_dependencies_impl(
+    packages: list[str],
+    install_playwright_chromium: bool = False,
+    timeout_sec: int = 1800,
+) -> str:
+    logs: list[str] = []
+
+    def _run(cmd: list[str]) -> tuple[int, str]:
+        try:
+            p = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=max(30, int(timeout_sec)),
+            )
+            out = (p.stdout or "").strip()
+            err = (p.stderr or "").strip()
+            body = []
+            if out:
+                body.append("stdout:\n" + out)
+            if err:
+                body.append("stderr:\n" + err)
+            if not body:
+                body.append("(no output)")
+            body.append(f"exit_code: {p.returncode}")
+            return p.returncode, "\n\n".join(body)
+        except Exception as e:
+            return 1, f"[client_install_deps] {type(e).__name__}: {e}"
+
+    safe_pkgs: list[str] = []
+    for x in packages:
+        s = str(x or "").strip()
+        if not s:
+            continue
+        # Basic safety guard for shell injection-like chars.
+        if any(c in s for c in ('"', "'", ";", "&", "|", "`", ">", "<", "\n", "\r")):
+            continue
+        safe_pkgs.append(s)
+    if safe_pkgs:
+        cmd = [sys.executable, "-m", "pip", "install", "-U"] + safe_pkgs
+        code, txt = _run(cmd)
+        logs.append("[pip install] " + " ".join(safe_pkgs))
+        logs.append(txt)
+        if code != 0:
+            return "\n\n".join(logs)
+    if install_playwright_chromium:
+        cmd = [sys.executable, "-m", "playwright", "install", "chromium"]
+        code, txt = _run(cmd)
+        logs.append("[playwright install chromium]")
+        logs.append(txt)
+        if code != 0:
+            return "\n\n".join(logs)
+    if not logs:
+        return "[client_install_deps] nothing to do"
+    return "\n\n".join(logs)
 
 
 def tcp_probe(host: str, port: int, timeout: float = 3.0) -> bool:
@@ -1002,21 +1060,34 @@ class AiOpsClientApp:
         return lv.aiops_dir() / "last_auth_pack.txt"
 
     def _load_saved_auth_pack(self) -> str:
+        # Prefer encrypted DB storage; migrate legacy plaintext file once.
+        packed = lv.get_saved_auth_pack()
+        if packed:
+            return packed
         p = self._saved_auth_pack_path()
         try:
-            return p.read_text(encoding="utf-8").strip()
+            legacy = p.read_text(encoding="utf-8").strip()
         except OSError:
             return ""
+        if legacy:
+            lv.set_saved_auth_pack(legacy)
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return legacy
 
     def _save_saved_auth_pack(self, packed: str) -> None:
+        lv.set_saved_auth_pack(packed)
+        # Remove legacy plaintext file if still present.
         p = self._saved_auth_pack_path()
         try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text((packed or "").strip() + "\n", encoding="utf-8")
+            p.unlink(missing_ok=True)
         except OSError:
             pass
 
     def _clear_saved_auth_pack(self) -> None:
+        lv.clear_saved_auth_pack()
         p = self._saved_auth_pack_path()
         try:
             p.unlink(missing_ok=True)
@@ -1115,9 +1186,6 @@ class AiOpsClientApp:
         lid = (license_id or self._session_license_id or "").strip()
         if not lid:
             return
-        p = self._session_state_path(lid)
-        if p is None:
-            return
         try:
             log_text = self.log.get("1.0", "end-1c")
         except Exception:
@@ -1130,10 +1198,14 @@ class AiOpsClientApp:
             "chatMessages": self._trim_chat_messages_for_save(),
             "logText": log_text[-200000:],
         }
-        try:
-            p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        except Exception:
-            pass
+        lv.save_session_state(lid, payload)
+        # Remove legacy plaintext file if still present.
+        p = self._session_state_path(lid)
+        if p is not None:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _clear_cluster_rows_ui(self) -> None:
         for r in list(self._cluster_rows):
@@ -1146,13 +1218,24 @@ class AiOpsClientApp:
         self._cluster_rows.clear()
 
     def _restore_session_state(self, license_id: str) -> None:
-        p = self._session_state_path(license_id)
-        if p is None or not p.exists():
+        data = lv.load_session_state(license_id)
+        # Migrate legacy plaintext session file once if DB is empty.
+        if not data:
+            p = self._session_state_path(license_id)
+            if p is not None and p.exists():
+                try:
+                    old_data = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(old_data, dict):
+                        data = old_data
+                        lv.save_session_state(license_id, old_data)
+                        try:
+                            p.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                except Exception:
+                    pass
+        if not data:
             self.chat_messages = []
-            return
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
             return
         if not isinstance(data, dict):
             return
@@ -2590,6 +2673,19 @@ class AiOpsClientApp:
                             lambda s: self._uiq.put(("log", s)),
                             lambda d, tt: self._uiq.put(("preflight_progress", d, tt)),
                         )
+                        self._append_ops_md(name, args, out)
+                    elif name == "client_install_deps":
+                        raw_pkgs = args.get("packages", [])
+                        if isinstance(raw_pkgs, str):
+                            pkgs = [x.strip() for x in raw_pkgs.split(",") if x.strip()]
+                        elif isinstance(raw_pkgs, list):
+                            pkgs = [str(x).strip() for x in raw_pkgs if str(x).strip()]
+                        else:
+                            pkgs = []
+                        with_pw = bool(args.get("install_playwright_chromium", False))
+                        timeout_sec = int(args.get("timeout_sec", 1800) or 1800)
+                        self._uiq.put(("log", f"[tool {name}] installing client deps: packages={pkgs}, playwright={with_pw}"))
+                        out = _install_client_dependencies_impl(pkgs, with_pw, timeout_sec)
                         self._append_ops_md(name, args, out)
                     elif name == "exec_ssh_batch":
                         batch_rows = self._rows_for_ssh_batch()

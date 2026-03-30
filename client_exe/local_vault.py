@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import sqlite3
 import sys
 import time
 import uuid
@@ -49,6 +50,114 @@ def _derive_key() -> bytes:
 
 def _fernet() -> Fernet:
     return Fernet(_derive_key())
+
+
+def _state_db_path() -> Path:
+    return aiops_dir() / "state.db"
+
+
+def _state_db_conn() -> sqlite3.Connection:
+    p = _state_db_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(p))
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS kv_store (
+            k TEXT PRIMARY KEY,
+            v BLOB NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS session_state (
+            license_id TEXT PRIMARY KEY,
+            payload BLOB NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    return conn
+
+
+def _enc_json(obj: dict) -> bytes:
+    return _fernet().encrypt(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+
+def _dec_json(blob: bytes) -> dict:
+    raw = _fernet().decrypt(blob)
+    val = json.loads(raw.decode("utf-8"))
+    return val if isinstance(val, dict) else {}
+
+
+def get_saved_auth_pack() -> str:
+    try:
+        with _state_db_conn() as conn:
+            row = conn.execute("SELECT v FROM kv_store WHERE k = ?", ("last_auth_pack",)).fetchone()
+        if not row:
+            return ""
+        data = _dec_json(row[0] if isinstance(row[0], (bytes, bytearray)) else bytes(row[0]))
+        return str(data.get("value", "")).strip()
+    except Exception:
+        return ""
+
+
+def set_saved_auth_pack(packed: str) -> None:
+    payload = {"value": (packed or "").strip()}
+    token = _enc_json(payload)
+    now = int(time.time())
+    try:
+        with _state_db_conn() as conn:
+            conn.execute(
+                "INSERT INTO kv_store(k, v, updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at",
+                ("last_auth_pack", token, now),
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def clear_saved_auth_pack() -> None:
+    try:
+        with _state_db_conn() as conn:
+            conn.execute("DELETE FROM kv_store WHERE k = ?", ("last_auth_pack",))
+            conn.commit()
+    except Exception:
+        pass
+
+
+def load_session_state(license_id: str) -> dict:
+    lid = (license_id or "").strip()
+    if not lid:
+        return {}
+    try:
+        with _state_db_conn() as conn:
+            row = conn.execute("SELECT payload FROM session_state WHERE license_id = ?", (lid,)).fetchone()
+        if not row:
+            return {}
+        return _dec_json(row[0] if isinstance(row[0], (bytes, bytearray)) else bytes(row[0]))
+    except Exception:
+        return {}
+
+
+def save_session_state(license_id: str, payload: dict) -> None:
+    lid = (license_id or "").strip()
+    if not lid:
+        return
+    token = _enc_json(payload if isinstance(payload, dict) else {})
+    now = int(time.time())
+    try:
+        with _state_db_conn() as conn:
+            conn.execute(
+                "INSERT INTO session_state(license_id, payload, updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(license_id) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at",
+                (lid, token, now),
+            )
+            conn.commit()
+    except Exception:
+        pass
 
 
 def load_passwords() -> dict[str, dict]:

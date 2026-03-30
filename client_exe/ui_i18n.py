@@ -82,10 +82,13 @@ STRINGS: dict[str, dict[str, str]] = {
         ),
         "chat.context.verify": (
             "【运维约定】通过 SSH 执行安装/配置时：\n"
-            "1) 每步结束后根据 exit_code 与输出判断上一步是否成功；若失败，分析原因并给出修复命令或重试。\n"
-            "2) 任务阶段性完成后，在回复中简要说明已完成项与下一步计划。\n"
-            "3) 避免使用会因“无匹配”返回非 0 的过滤命令导致误判（如 grep）；优先 `docker ... --format` + `rg`，或在仅做探测时追加 `|| true`。\n"
-            "4) 本客户端会将工具完整输出同步追加到「用户目录/.aiops/ops_log.md」，请在回复中给出可读的结论摘要。\n"
+            "1) 先做只读探测，再执行变更：优先收集 OS/发行版、包管理器、网络连通、磁盘与权限信息。\n"
+            "2) 每步结束后根据 exit_code 与输出判断成功与否；失败时先定位根因，再给出最小修复命令并重试。\n"
+            "3) 发现慢/卡顿异常时要自优化：切换更快镜像源、加超时与重试参数、分步骤安装、避免重复下载。\n"
+            "4) 涉及 apt/yum/dnf 安装时，优先使用非交互与稳健参数（如 apt 的 Dpkg::Use-Pty=0、合理超时/重试），并在关键节点输出进度。\n"
+            "5) 遇到 sudo 口令等待、锁文件占用、repo 不可达、DNS 失败等情况，要主动检查并切换备选方案，不要长时间无输出。\n"
+            "6) 避免使用会因“无匹配”返回非 0 的过滤命令导致误判（如 grep）；优先 `docker ... --format` + `rg`，或在仅做探测时追加 `|| true`。\n"
+            "7) 任务阶段性完成后，在回复中说明已完成项、剩余风险与下一步；本客户端会把工具输出写入「用户目录/.aiops/ops_log.md」，结论需可读。\n"
         ),
         "cluster.title": "集群（MCP：list-servers / cluster-exec / test-servers 多机；绿灯=SSH 就绪）",
         "cluster.alias": "别名",
@@ -221,10 +224,13 @@ STRINGS: dict[str, dict[str, str]] = {
         ),
         "chat.context.verify": (
             "[Ops discipline] After remote SSH install/config steps:\n"
-            "1) Use exit_code and output to verify each step; if it failed, diagnose and propose fixes or retries.\n"
-            "2) When a phase completes, summarize what was done and what is next.\n"
-            "3) Avoid filters that return non-zero on 'no match' and cause false failures (e.g., grep); prefer `docker ... --format` + `rg`, or add `|| true` for probe-only checks.\n"
-            "4) This client appends full tool output to ~/.aiops/ops_log.md — keep your reply concise with a readable summary.\n"
+            "1) Start with read-only diagnostics, then make changes: detect OS/distro, package manager, network reachability, disk, and permissions first.\n"
+            "2) Validate each step via exit_code and output; on failure, find root cause first, then apply minimal fix and retry.\n"
+            "3) If execution is slow/stalled, self-optimize: switch to faster mirrors, add timeout/retry options, split installs into phases, and avoid duplicate downloads.\n"
+            "4) For apt/yum/dnf installs, prefer non-interactive and robust flags (for apt, include options like Dpkg::Use-Pty=0 and sane timeout/retry settings) and emit progress checkpoints.\n"
+            "5) If sudo prompt waits, lock files are held, repo/DNS is unreachable, or network resets occur, proactively diagnose and switch fallback plans instead of waiting silently.\n"
+            "6) Avoid filters that return non-zero on 'no match' and cause false failures (e.g., grep); prefer `docker ... --format` + `rg`, or add `|| true` for probe-only checks.\n"
+            "7) At each phase end, summarize completed work, remaining risk, and next action. Full tool output is persisted to ~/.aiops/ops_log.md; keep conclusions clear.\n"
         ),
         "cluster.title": "Cluster (MCP: list-servers / cluster-exec / test-servers; green=SSH ready)",
         "cluster.alias": "Alias",

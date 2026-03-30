@@ -139,9 +139,10 @@
 - 管理端体验（补充）：服务端端口默认改为 **3002**；授权码列表新增状态筛选（全部/仅启用中/仅作废）且自动刷新后保持筛选；详情弹窗新增 UUID + 授权码文本与复制按钮；`REVOKED` 行动作改为 **启用**；新增延长有效期（小时或天，单次最多 30 天）与追加 Token 额度入口（`/manage/auth-codes/extend`）。
 - 管理端用量统计：新增 **`model_usage_stats`** 聚合表（按 provider+model 统计 `totalTokens/requestCount/lastUsedAt`），`AuthCodeService.recordUsage(...)` 在记录授权码消耗时同步聚合；新增接口 **`GET /manage/usage-models?page&size`**（仅 `totalTokens>0`，按 tokens 降序）；管理页新增“模型消耗统计”卡片，默认每页 4 条并显示总 tokens。
 - 管理端筛选与默认值：授权码列表新增 **UUID 关键字搜索**（与状态筛选叠加）；`/manage/auth-codes/generate` 将本次 `validityHours` 回写为新的默认时长，后续生成沿用（无需每次重填）。
-- 客户端授权体验：连接栏新增当前授权 UUID 展示与一键复制，新增“更换授权”按钮；客户端本地持久化最近成功授权码（`.aiops/last_auth_pack.txt`），重启后自动带入并自动登录，仅在手动“更换授权”时清除。
+- 客户端授权体验：连接栏新增当前授权 UUID 展示与一键复制，新增“更换授权”按钮；客户端本地持久化最近成功授权码与会话改为 **加密 SQLite**（`.aiops/state.db`，Fernet 密文），重启后自动带入并自动登录，仅在手动“更换授权”时清除；旧版明文文件启动后一次性迁移并删除。
 - 客户端连接栏增强：授权信息条上移到主区域上方；新增展示 **累计消耗**、**消耗/额度**、**剩余到期时间**。后端在 `/auth` 与 `/heartbeat` 响应中补充 `usedTokens/totalQuota/lifetimeUsedTokens/expiryAt` 字段，客户端按心跳实时刷新。
 - 管理端延长表单修正：`addHours` 最小值改为 `0`（并去除 hours/days/tokens 的 required），支持“仅填天数（如 +1 天）”通过前端校验。
+- 客户端自愈能力：新增对话工具 **`client_install_deps`**，可在客户端本机自动执行 `pip install -U` 并可选 `playwright install chromium`；服务端 `MultiProviderRelayService` 同步注入该工具定义与提示词策略，遇到缺库/缺插件时优先自动补齐后重试任务。
 - 客户端：左栏 **SSH 实时 / 截图** Notebook；**SSH 流式**；**`ops_log.md`**；**登录后隐藏授权行**、**连接信息条**（本机 IP + 集群摘要，**不展示控端 URL**）、**对话中断/回车发送/附图拖拽与选择**、**PTY 键盘输入回传**、**SFTP 传送文件**；MCP **绑定 0.0.0.0**、展示 **本机局域网 IP**。
 - 管理端 i18n：显式 **`ReloadableResourceBundleMessageSource`** + **`messages.properties`** 回退，UTF-8 全链路。
 - 嵌入基址：未配置 **`AIOPS_PUBLIC_BASE_URL`** 时按 **本机局域网 IPv4 + 端口** 自动生成（**`PublicBaseUrlService`** / **`LocalIpv4Address`**）。
