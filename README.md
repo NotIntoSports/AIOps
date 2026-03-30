@@ -21,14 +21,14 @@
 | **设备绑定** | 登录携带 MAC（`uuid.getnode()`）与机器名（`platform.node()`）；服务端首次绑定，后续 MAC 不一致则拒绝。 |
 | **对话与工具** | `/v1/chat` 代理 OpenAI 兼容接口；支持 **`ssh_execute`**、**`exec_ssh_batch`**、**`web_verify`**、**`runtime_exec`**（`.runtime` 目录下执行）。发往控端前会在 `messages` 前注入 **本机集群 SSH 摘要**与 **运维约定**（要求模型按 exit_code 校验步骤、失败时给出修复思路；输出摘要与 **`ops_log.md`** 对齐）。**回车发送**对话；可 **附加图片** 或（Windows）**拖拽文件**到附图区/日志区。对话进行中可 **中断** 本轮请求。 |
 | **服务器资产（数据库）** | 控端 **`server_assets`** 表与 **`AuthCode`** 多对一绑定；REST **`/api/assets`**（`licenseId` + **MAC** 鉴权）。字段含 **别名、IP、端口、用户名**；**不在云端存 SSH 密码**（密码仍仅存客户端 **`.aiops` 本地加密**）。客户端登录成功后 **拉取合并** 清单；添加/删除集群行时 **创建/删除** 对应资产记录。 |
-| **心跳与配额** | 约每 30s `/heartbeat`；`revoked` / `quota_exhausted` 时客户端退出；Token 在服务端累加审计。**额度用尽**时服务端将授权码状态置为 **`QUOTA_EXHAUSTED`**，自动拒绝 `/auth`、对话与视觉（与作废一致地「停服」）。 |
+| **心跳与配额** | 约每 30s `/heartbeat`；`revoked` / `quota_exhausted` 时客户端退出；Token 在服务端累加审计。客户端登录后在顶部连接栏展示 **累计消耗**、**消耗/额度** 与 **授权剩余到期时间**（随心跳刷新）。**额度用尽**时服务端将授权码状态置为 **`QUOTA_EXHAUSTED`**，自动拒绝 `/auth`、对话与视觉（与作废一致地「停服」）。 |
 | **授权码期限** | 自**生成时刻**起按 **小时** 失效：管理端默认 **6 小时**，表单可选手动 **1～24 小时**（最长一天）。当你在“生成授权码”修改有效时长后，后续生成会沿用该值作为新默认（直到再次修改）。配置：`aiops.auth-code.default-validity-hours`（**`AIOPS_AUTH_DEFAULT_HOURS`**）、`aiops.auth-code.max-validity-hours`（**`AIOPS_AUTH_MAX_HOURS`**，默认 24）。 |
 | **管理端实时刷新** | 授权码列表页每 **5 秒**自动拉取最新设备状态（在线/离线、机器名、IP、MAC、心跳、额度、**累计消耗**、**创建时间**），默认无需手动刷新页面。支持状态筛选（**全部 / 仅启用中 / 仅作废**）与 **UUID 关键字搜索**，并在刷新后保持筛选。**「中控台」** 仅当设备 **在线**（心跳窗口内）可点；离线置灰。详情弹窗展示累计消耗、创建时间、UUID。新增**模型消耗统计**卡片：仅显示已使用模型，按 tokens 降序分页（默认前 4 条），并展示当前总消耗 tokens。**「重置消耗」** 只清零周期内已用量，**不重置累计消耗**（`lifetime_used_tokens`）。 |
 | **界面语言** | **管理端** Thymeleaf + `messages*.properties`（默认/简中/英），`MessageSource` 使用 **`ReloadableResourceBundleMessageSource`** + **`classpath:messages`**、UTF-8；页眉切换 **中文 / English**（`?lang=zh_CN` \| `en`，写入 Session）。**客户端** 顶栏语言下拉，偏好写入 **`.aiops/ui-locale.txt`**（`ui_i18n.py`）。 |
 | **厂商线路** | 新增 AI 线路时 **Base URL** 提供**主流云 / API 机构**下拉（OpenAI、DeepSeek、通义、混元、Groq、OpenRouter 等），选定后自动填入文本框；**自定义**用于 Azure 资源域名、自建网关等。 |
 | **环境预检与下发** | 登录前预检（系统 DLL、网络、`/api/sys/manifest`）；缺失组件可流式下载至 `.runtime/`；支持按需热加载。 |
 | **MCP 与 UI 自动化验收** | 原生 **Browser-use 级**能力：`FastMCP("OpsPro-Agent")` 提供 **`web_verify`**、**`exec_ssh_batch`** / **`cluster-exec`**、**`list-servers`** / **`list_servers`**、**`test-servers`**、**`probe-server`**、**`execute-command`** 等；GUI 默认启动 **SSE**，监听 **`AIOPS_MCP_BIND`**（默认 **`0.0.0.0`**）+ **`AIOPS_MCP_PORT`**（默认 **8765**），界面展示的地址为 **`http://<本机局域网IP>:端口/sse`**（便于局域网其他机器连接，而非仅 127.0.0.1）。可用 **`AIOPS_MCP_SSE=0`** 关闭。所有工具先校验 **`auth_code`**（`/heartbeat`）。stdio：**`AIOPS_MCP_STDIO=1`**。本机需 `pip install playwright` 且执行 **`playwright install chromium`**；可选 **`windnd`**（Windows）支持拖拽图片到附图区。 |
-| **管理端** | Thymeleaf：授权码、AI 厂商、**中英双语**、Failover；支持作废码一键启用、延长有效期（小时/天）与追加额度、模型消耗分页统计；SQLite 持久化。 |
+| **管理端** | Thymeleaf：授权码、AI 厂商、**中英双语**、Failover；支持作废码一键启用、延长有效期（小时/天）与追加额度（小时/天输入允许 `0`，避免“仅加天数”被前端拦截）、模型消耗分页统计；SQLite 持久化。 |
 
 ## 架构
 

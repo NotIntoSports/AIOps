@@ -77,54 +77,54 @@ public class AuthCodeService {
 
     private AuthResponse doAuth(AuthCode ac, AuthRequest req, String minV) {
         if ("REVOKED".equalsIgnoreCase(ac.getStatus())) {
-            return AuthResponse.builder()
+            return fillAuthUsage(AuthResponse.builder()
                     .ok(false)
                     .message("revoked")
                     .tokenBalance(remainingTokens(ac))
                     .status("REVOKED")
-                    .serverMinClientVersion(minV)
+                    .serverMinClientVersion(minV), ac)
                     .build();
         }
         if ("QUOTA_EXHAUSTED".equalsIgnoreCase(ac.getStatus()) || isQuotaExhausted(ac)) {
-            return AuthResponse.builder()
+            return fillAuthUsage(AuthResponse.builder()
                     .ok(false)
                     .message("quota_exhausted")
                     .tokenBalance(0)
                     .status("QUOTA_EXHAUSTED")
-                    .serverMinClientVersion(minV)
+                    .serverMinClientVersion(minV), ac)
                     .build();
         }
         if (!Instant.now().isBefore(ac.getExpiryDate())) {
-            return AuthResponse.builder()
+            return fillAuthUsage(AuthResponse.builder()
                     .ok(false)
                     .message("expired")
                     .tokenBalance(0)
                     .status("EXPIRED")
-                    .serverMinClientVersion(minV)
+                    .serverMinClientVersion(minV), ac)
                     .build();
         }
         String mac = normalizeMac(req.getMac());
         if (ac.getBindMac() == null || ac.getBindMac().isBlank()) {
             ac.setBindMac(mac);
         } else if (!normalizeMac(ac.getBindMac()).equalsIgnoreCase(mac)) {
-            return AuthResponse.builder()
+            return fillAuthUsage(AuthResponse.builder()
                     .ok(false)
                     .message("MAC mismatch")
                     .tokenBalance(remainingTokens(ac))
                     .status("MAC_MISMATCH")
-                    .serverMinClientVersion(minV)
+                    .serverMinClientVersion(minV), ac)
                     .build();
         }
         ac.setLastComputerName(req.getComputerName());
         ac.setLastIp(req.getLocalIp());
         ac.setLastHeartbeat(Instant.now());
         authCodeRepository.save(ac);
-        return AuthResponse.builder()
+        return fillAuthUsage(AuthResponse.builder()
                 .ok(true)
                 .message("OK")
                 .tokenBalance(remainingTokens(ac))
                 .status(ac.getStatus())
-                .serverMinClientVersion(minV)
+                .serverMinClientVersion(minV), ac)
                 .build();
     }
 
@@ -138,59 +138,63 @@ public class AuthCodeService {
                     .revoked(true)
                     .quotaExhausted(false)
                     .tokenBalance(0)
+                    .usedTokens(0)
+                    .totalQuota(0)
+                    .lifetimeUsedTokens(0)
+                    .expiryAt(null)
                     .serverMinClientVersion(minV)
                     .versionMismatch(false)
                     .build();
         }
         AuthCode ac = opt.get();
         if (!Instant.now().isBefore(ac.getExpiryDate())) {
-            return HeartbeatResponse.builder()
+            return fillHeartbeatUsage(HeartbeatResponse.builder()
                     .ok(false)
                     .revoked(true)
                     .quotaExhausted(false)
                     .tokenBalance(0)
                     .serverMinClientVersion(minV)
-                    .versionMismatch(false)
+                    .versionMismatch(false), ac)
                     .build();
         }
         if ("REVOKED".equalsIgnoreCase(ac.getStatus())) {
-            return HeartbeatResponse.builder()
+            return fillHeartbeatUsage(HeartbeatResponse.builder()
                     .ok(false)
                     .revoked(true)
                     .quotaExhausted(false)
                     .tokenBalance(remainingTokens(ac))
                     .serverMinClientVersion(minV)
-                    .versionMismatch(false)
+                    .versionMismatch(false), ac)
                     .build();
         }
         if ("QUOTA_EXHAUSTED".equalsIgnoreCase(ac.getStatus())) {
-            return HeartbeatResponse.builder()
+            return fillHeartbeatUsage(HeartbeatResponse.builder()
                     .ok(false)
                     .revoked(false)
                     .quotaExhausted(true)
                     .tokenBalance(0)
                     .serverMinClientVersion(minV)
-                    .versionMismatch(false)
+                    .versionMismatch(false), ac)
                     .build();
         }
         if (ac.getBindMac() == null || ac.getBindMac().isBlank()) {
-            return HeartbeatResponse.builder()
+            return fillHeartbeatUsage(HeartbeatResponse.builder()
                     .ok(false)
                     .revoked(true)
                     .quotaExhausted(false)
                     .tokenBalance(0)
                     .serverMinClientVersion(minV)
-                    .versionMismatch(false)
+                    .versionMismatch(false), ac)
                     .build();
         }
         if (!normalizeMac(ac.getBindMac()).equalsIgnoreCase(normalizeMac(req.getMac()))) {
-            return HeartbeatResponse.builder()
+            return fillHeartbeatUsage(HeartbeatResponse.builder()
                     .ok(false)
                     .revoked(true)
                     .quotaExhausted(false)
                     .tokenBalance(0)
                     .serverMinClientVersion(minV)
-                    .versionMismatch(false)
+                    .versionMismatch(false), ac)
                     .build();
         }
         boolean versionOk = compareVersion(req.getClientVersion(), minV) >= 0;
@@ -201,14 +205,14 @@ public class AuthCodeService {
         authCodeRepository.save(ac);
         boolean quotaExhausted = isQuotaExhausted(ac);
         long bal = remainingTokens(ac);
-        return HeartbeatResponse.builder()
+        return fillHeartbeatUsage(HeartbeatResponse.builder()
                 .ok(!quotaExhausted)
                 .revoked(false)
                 .quotaExhausted(quotaExhausted)
                 .tokenBalance(bal)
                 .serverMinClientVersion(minV)
                 .versionMismatch(!versionOk)
-                .versionMessage(versionOk ? null : "请下载最新版 EXE")
+                .versionMessage(versionOk ? null : "请下载最新版 EXE"), ac)
                 .build();
     }
 
@@ -303,6 +307,20 @@ public class AuthCodeService {
             return "";
         }
         return mac.replace(":", "").replace("-", "").toUpperCase();
+    }
+
+    private static AuthResponse.AuthResponseBuilder fillAuthUsage(AuthResponse.AuthResponseBuilder b, AuthCode ac) {
+        return b.usedTokens(ac.getUsedTokens())
+                .totalQuota(ac.getTotalQuota())
+                .lifetimeUsedTokens(ac.getLifetimeUsedTokens())
+                .expiryAt(ac.getExpiryDate() != null ? ac.getExpiryDate().toString() : null);
+    }
+
+    private static HeartbeatResponse.HeartbeatResponseBuilder fillHeartbeatUsage(HeartbeatResponse.HeartbeatResponseBuilder b, AuthCode ac) {
+        return b.usedTokens(ac.getUsedTokens())
+                .totalQuota(ac.getTotalQuota())
+                .lifetimeUsedTokens(ac.getLifetimeUsedTokens())
+                .expiryAt(ac.getExpiryDate() != null ? ac.getExpiryDate().toString() : null);
     }
 
     private static int compareVersion(String clientVersion, String serverMin) {

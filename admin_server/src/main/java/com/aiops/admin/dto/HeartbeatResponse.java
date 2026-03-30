@@ -12,6 +12,10 @@ import lombok.NoArgsConstructor;
 public class HeartbeatResponse {
     private boolean ok;
     private long tokenBalance;
+    private long usedTokens;
+    private long totalQuota;
+    private long lifetimeUsedTokens;
+    private String expiryAt;
     private boolean revoked;
     /** True when total quota is exhausted (usedTokens >= totalQuota). */
     private boolean quotaExhausted;

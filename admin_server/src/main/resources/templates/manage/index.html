@@ -280,15 +280,15 @@
                 <input type="hidden" name="id" id="codeExtendId"/>
                 <div>
                     <label for="addHours" th:text="#{codes.extend.hours}">Hours</label><br/>
-                    <input type="number" id="addHours" name="addHours" min="1" max="24" value="0" required/>
+                    <input type="number" id="addHours" name="addHours" min="0" max="24" value="0"/>
                 </div>
                 <div>
                     <label for="addDays" th:text="#{codes.extend.days}">Days</label><br/>
-                    <input type="number" id="addDays" name="addDays" min="0" max="30" value="0" required/>
+                    <input type="number" id="addDays" name="addDays" min="0" max="30" value="0"/>
                 </div>
                 <div>
                     <label for="addTokens" th:text="#{codes.extend.tokens}">Token quota</label><br/>
-                    <input type="number" id="addTokens" name="addTokens" min="0" value="0" required/>
+                    <input type="number" id="addTokens" name="addTokens" min="0" value="0"/>
                 </div>
                 <div style="flex:1; text-align:right;">
                     <button type="submit" class="btn-primary" th:text="#{codes.extend.submit}">Apply</button>

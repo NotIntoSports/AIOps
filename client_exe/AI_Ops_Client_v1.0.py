@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Tuple
 
@@ -771,6 +772,10 @@ class AiOpsClientApp:
         self._uiq: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.chat_messages: list[dict[str, Any]] = []
         self._token_balance: int = 0
+        self._license_used_tokens: int = 0
+        self._license_total_quota: int = 0
+        self._license_lifetime_used: int = 0
+        self._license_expiry_at: str = ""
         self._chat_busy = threading.Lock()
         self._chat_abort = threading.Event()
         self._chat_ui_busy = False
@@ -892,6 +897,8 @@ class AiOpsClientApp:
         self._lbl_cluster_summary.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self._lbl_license_uuid = ttk.Label(conn_r1, foreground="#333")
         self._lbl_license_uuid.pack(side=tk.LEFT, padx=(8, 8))
+        self._lbl_license_usage = ttk.Label(conn_r1, foreground="#333")
+        self._lbl_license_usage.pack(side=tk.LEFT, padx=(8, 8))
         self._btn_copy_license_uuid = ttk.Button(conn_r1, command=self._on_copy_license_uuid, width=10)
         self._btn_copy_license_uuid.pack(side=tk.LEFT)
         conn_r2 = ttk.Frame(self._frame_conn)
@@ -902,6 +909,8 @@ class AiOpsClientApp:
         self._btn_chat_interrupt.pack(side=tk.LEFT)
         self._btn_switch_auth = ttk.Button(conn_r2, command=self._on_switch_auth, width=10)
         self._btn_switch_auth.pack(side=tk.RIGHT)
+        self._frame_conn.pack_forget()
+        self._frame_conn.pack(fill=tk.X, pady=(4, 6), before=self.body)
 
         self.cluster_alias_var = tk.StringVar(value="node")
         self.cluster_host_var = tk.StringVar(value="")
@@ -1242,6 +1251,10 @@ class AiOpsClientApp:
         self._session_base = ""
         self._session_license_id = ""
         self._token_balance = 0
+        self._license_used_tokens = 0
+        self._license_total_quota = 0
+        self._license_lifetime_used = 0
+        self._license_expiry_at = ""
         self.auth_pack_var.set("")
         self._clear_saved_auth_pack()
         self.url_hint.configure(text=self._tr("auth.hint"))
@@ -1272,12 +1285,45 @@ class AiOpsClientApp:
         lid = (self._session_license_id or "").strip()
         if lid:
             self._lbl_license_uuid.configure(text=self._tr("status.license_id", license_id=lid))
+            self._lbl_license_usage.configure(
+                text=self._tr(
+                    "status.license.usage",
+                    lifetime=self._license_lifetime_used,
+                    used=self._license_used_tokens,
+                    quota=self._license_total_quota,
+                    remain=self._format_remaining_expiry(self._license_expiry_at),
+                )
+            )
             self._btn_copy_license_uuid.configure(state="normal")
             self._btn_switch_auth.configure(state="normal")
         else:
             self._lbl_license_uuid.configure(text=self._tr("status.license_id.na"))
+            self._lbl_license_usage.configure(text=self._tr("status.license.usage.na"))
             self._btn_copy_license_uuid.configure(state="disabled")
             self._btn_switch_auth.configure(state="disabled")
+
+    def _format_remaining_expiry(self, iso_utc: str) -> str:
+        s = (iso_utc or "").strip()
+        if not s:
+            return "—"
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            now = datetime.now(timezone.utc)
+            sec = int((dt - now).total_seconds())
+            if sec <= 0:
+                return "0m"
+            d, r = divmod(sec, 86400)
+            h, r = divmod(r, 3600)
+            m = max(0, r // 60)
+            if d > 0:
+                return f"{d}d {h}h {m}m"
+            if h > 0:
+                return f"{h}h {m}m"
+            return f"{m}m"
+        except Exception:
+            return "—"
 
     def _cluster_summary_text(self) -> str:
         parts: list[str] = []
@@ -2252,6 +2298,10 @@ class AiOpsClientApp:
                                 "base": base,
                                 "licenseId": license_id,
                                 "balance": int(data.get("tokenBalance", 0)),
+                                "usedTokens": int(data.get("usedTokens", 0)),
+                                "totalQuota": int(data.get("totalQuota", 0)),
+                                "lifetimeUsedTokens": int(data.get("lifetimeUsedTokens", 0)),
+                                "expiryAt": data.get("expiryAt"),
                                 "min_v": data.get("serverMinClientVersion"),
                                 "authPack": packed,
                             },
@@ -2321,6 +2371,7 @@ class AiOpsClientApp:
                     break
                 if data.get("ok") and "tokenBalance" in data:
                     self._uiq.put(("tokens", int(data["tokenBalance"])))
+                    self._uiq.put(("license_stats", data))
                     try:
                         lv.touch_credentials_file()
                     except Exception:
@@ -2724,6 +2775,16 @@ class AiOpsClientApp:
                 elif kind == "tokens":
                     self._token_balance = int(rest[0])
                     self._refresh_token_label()
+                elif kind == "license_stats":
+                    d = rest[0] if rest else {}
+                    try:
+                        self._license_used_tokens = int(d.get("usedTokens", self._license_used_tokens))
+                        self._license_total_quota = int(d.get("totalQuota", self._license_total_quota))
+                        self._license_lifetime_used = int(d.get("lifetimeUsedTokens", self._license_lifetime_used))
+                        self._license_expiry_at = str(d.get("expiryAt", self._license_expiry_at) or "")
+                    except Exception:
+                        pass
+                    self._refresh_connection_info()
                 elif kind == "lock":
                     self._lock_ui(str(rest[0]) if rest else self._tr("lock.title"))
                 elif kind == "die":
@@ -2791,6 +2852,10 @@ class AiOpsClientApp:
                     self._session_license_id = str(d.get("licenseId", ""))
                     self.logged_in = True
                     self._token_balance = int(d.get("balance", 0))
+                    self._license_used_tokens = int(d.get("usedTokens", 0))
+                    self._license_total_quota = int(d.get("totalQuota", 0))
+                    self._license_lifetime_used = int(d.get("lifetimeUsedTokens", 0))
+                    self._license_expiry_at = str(d.get("expiryAt", "") or "")
                     self._refresh_token_label()
                     self.url_hint.configure(text=self._tr("auth.connected", url=self._session_base))
                     ap = str(d.get("authPack", "")).strip()
