@@ -83,6 +83,7 @@ public class MultiProviderRelayService {
                         + "When the user asks to upload a local file from client disk to a server, call upload_local_file directly. "
                         + "When dependencies/plugins are missing on the desktop client, call client_install_deps to install Python packages "
                         + "and optionally Playwright Chromium automatically before retrying tasks. "
+                        + "For long-running ssh_execute tasks, set max_exec_sec/stall_warn_sec/heartbeat_sec so the client emits progress heartbeats and stall alerts. "
                         + "For package installation, detect OS/distro/package-manager first, then choose optimized commands for apt/yum/dnf. "
                         + "If runtime is slow or appears stalled, proactively optimize by adding timeout/retry options, switching mirrors, splitting long install chains into phases, "
                         + "and emitting progress checkpoints. "
@@ -233,6 +234,21 @@ public class MultiProviderRelayService {
         props.set("username", mapper.valueToTree(Map.of("type", "string")));
         props.set("password", mapper.valueToTree(Map.of("type", "string", "description", "Password (optional if key auth)")));
         props.set("command", mapper.valueToTree(Map.of("type", "string", "description", "Shell command to run")));
+        props.set("max_exec_sec", mapper.valueToTree(Map.of(
+                "type", "integer",
+                "description", "Hard timeout in seconds for this ssh command",
+                "default", 3600
+        )));
+        props.set("stall_warn_sec", mapper.valueToTree(Map.of(
+                "type", "integer",
+                "description", "If no output for N seconds, emit a stall warning note",
+                "default", 45
+        )));
+        props.set("heartbeat_sec", mapper.valueToTree(Map.of(
+                "type", "integer",
+                "description", "Emit running heartbeat note every N seconds",
+                "default", 12
+        )));
         params.set("properties", props);
         ArrayNode req = mapper.createArrayNode();
         req.add("host");

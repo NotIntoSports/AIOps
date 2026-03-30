@@ -9,7 +9,7 @@
 | 端 | 技术栈 |
 |----|--------|
 | **client_exe** | **Python**：`tkinter` UI，`requests`（网络请求在独立线程），`Pillow` 图像，`paramiko` SSH，可选 `fastmcp`；**`runtime_env`**：DLL/网络预检、`.runtime` 流式下载与 MD5、`runtime_exec` 本地执行。 |
-| **admin_server** | **Java**：Spring Boot 3.x（`spring-boot-starter-web`、`spring-boot-starter-webflux`），**Spring Data JPA**，**SQLite**（`hibernate-community-dialects`），**Thymeleaf** 管理台。 |
+| **admin_server** | **Java**：Spring Boot **3.5.6**（`spring-boot-starter-web`、`spring-boot-starter-webflux`），**Spring Data JPA**，**SQLite**（`hibernate-community-dialects`），**Thymeleaf** 管理台；构建目标 **JDK 25**（`pom.xml` `java.version=25`）。**Lombok 1.18.38** 经 **`maven-compiler-plugin`** 的 **`annotationProcessorPaths`** 参与编译（JDK 25 下避免未生成 getter/builder）。 |
 
 ---
 
@@ -70,7 +70,7 @@
 
 - 解析响应 **`usage`**，将 **`total_tokens`**（及兜底逻辑）累加到 **`AuthCode.usedTokens`**，并同步累加 **`AuthCode.lifetimeUsedTokens`**（**「重置消耗」** 只将 **`usedTokens`** 置 0，**不**清零 **`lifetimeUsedTokens`**）；剩余额度参与 **`/auth`/心跳/对话** 返回值。
 - **额度用尽**：**`recordUsage`** 在 **`usedTokens` 达到 `totalQuota`** 时将状态置为 **`QUOTA_EXHAUSTED`**（未人工作废时），**`heartbeat`** 在已用尽时也会同步该状态；**`/auth`** 对 **`QUOTA_EXHAUSTED`** 与 **`isQuotaExhausted`** 返回 **`quota_exhausted`**，**`requireUsable`** 拒绝对话/视觉。
-- **授权码期限**：**`generateEncodedAuthPack(totalQuota, validityHours)`** 将 **`expiryDate`** 设为 **`Instant.now().plusHours(h)`**（**1～max**，默认 **6h**，**max** 默认 **24h**，提交时由 `ManageConsoleController` 与 **`AuthCodeService`** 两侧钳制）。
+- **授权码期限**：**`generateEncodedAuthPack(totalQuota, validityHours)`** 将 **`expiryDate`** 设为 **`Instant.now().plus(h, ChronoUnit.HOURS)`**；有效时长钳制在 **1～maxValidityHours**（配置 **`aiops.auth-code.max-validity-hours`** / **`AIOPS_AUTH_MAX_HOURS`**，默认 **168**）；未传或非法时使用 **`defaultValidityHours`**（默认 **6**）。表单提交由 `ManageConsoleController` 与前端共同校验（小时 1–24、超 24 用天等）。
 
 ### 国际化（管理端）
 
@@ -90,6 +90,7 @@
 
 ### 管理台 UI（授权码 / 厂商）
 
+- **视觉**：**`templates/manage/login.html`、`index.html`、`providers.html`** 采用暗色玻璃风（渐变背景、半透明卡片、霓虹主色按钮），与 **Kling（kling.ai/app）** 类产品系观感接近；与 Thymeleaf + Vue3 并存。
 - **授权码页**：**Token 总额度** + **有效时长（小时）**；说明文案随语言切换。
 - **授权码一键复制**：两处复制入口
   - 「新生成的授权码」卡片：直接复制 `generatedPack` 文本框内容。
@@ -134,7 +135,7 @@
 
 - 早期：内存授权 + 单 Key 中继（已移除）。
 - 当前：SQLite **`AuthCode` / `AiProvider` / `ServerAsset`**、Base64 授权包、多厂商 Failover、Thymeleaf、`/api/sys` 流式下发、**`runtime_env`** 预检。
-- 客户端：**`/api/assets`** 与授权码绑定同步集群元数据；**`/v1/chat`** 注入集群 system 摘要；**MCP SSE** 与本机工具链；**JDK 17** 编译 Spring Boot 3（**`JAVA_HOME` 须 JDK 17+**）。
+- 客户端：**`/api/assets`** 与授权码绑定同步集群元数据；**`/v1/chat`** 注入集群 system 摘要；**MCP SSE** 与本机工具链；管理端 **`JAVA_HOME` / `mvn` 须 JDK 25** 以匹配 `admin_server` 的 `--release 25`（Spring Boot 已升至 **3.5.6** 以兼容 JDK 25）。
 - 管理端体验：授权码列表新增**一键复制授权码**与**5 秒自动刷新设备状态**（接口：`/manage/auth-codes/live`）；**控制台仅在线可进**、**详情/累计消耗**、**`lifetime_used_tokens`** 与 SQLite 迁移注意。
 - 管理端体验（补充）：服务端端口默认改为 **3002**；授权码列表新增状态筛选（全部/仅启用中/仅作废）且自动刷新后保持筛选；详情弹窗新增 UUID + 授权码文本与复制按钮；`REVOKED` 行动作改为 **启用**；新增延长有效期（小时或天，单次最多 30 天）与追加 Token 额度入口（`/manage/auth-codes/extend`）。
 - 管理端用量统计：新增 **`model_usage_stats`** 聚合表（按 provider+model 统计 `totalTokens/requestCount/lastUsedAt`），`AuthCodeService.recordUsage(...)` 在记录授权码消耗时同步聚合；新增接口 **`GET /manage/usage-models?page&size`**（仅 `totalTokens>0`，按 tokens 降序）；管理页新增“模型消耗统计”卡片，默认每页 4 条并显示总 tokens。
@@ -143,10 +144,14 @@
 - 客户端连接栏增强：授权信息条上移到主区域上方；新增展示 **累计消耗**、**消耗/额度**、**剩余到期时间**。后端在 `/auth` 与 `/heartbeat` 响应中补充 `usedTokens/totalQuota/lifetimeUsedTokens/expiryAt` 字段，客户端按心跳实时刷新。
 - 管理端延长表单修正：`addHours` 最小值改为 `0`（并去除 hours/days/tokens 的 required），支持“仅填天数（如 +1 天）”通过前端校验。
 - 客户端自愈能力：新增对话工具 **`client_install_deps`**，可在客户端本机自动执行 `pip install -U` 并可选 `playwright install chromium`；服务端 `MultiProviderRelayService` 同步注入该工具定义与提示词策略，遇到缺库/缺插件时优先自动补齐后重试任务。
+- 管理端前端（持续迁移）：`manage/index.html` 核心交互切换为 **Vue3** 数据驱动（生成授权码区、用量分页、实时状态表、详情弹窗）；新增“设为默认时间”接口 `POST /manage/auth-codes/default-validity`，并落实时长策略：小时仅 1–24、超过 24 需按天、默认值上限 7 天（`max-validity-hours` 默认 168）。
+ - 管理端前端（继续迁移）：`manage/providers.html` 同步接入 **Vue3**（厂商列表渲染、启用/停用/删除动作、Base URL 厂商下拉与自定义输入联动）；`ManageConsoleController.providers` 新增 `providersRows` 视图数据，避免模板直接依赖实体渲染细节。
+ - 管理端构建：`admin_server` 升级 **Spring Boot 3.5.6**，`<java.version>` 提升至 **25**（Maven 编译/运行需本机 **JDK 25** 与 `JAVA_HOME` 一致）。
 - 客户端：左栏 **SSH 实时 / 截图** Notebook；**SSH 流式**；**`ops_log.md`**；**登录后隐藏授权行**、**连接信息条**（本机 IP + 集群摘要，**不展示控端 URL**）、**对话中断/回车发送/附图拖拽与选择**、**PTY 键盘输入回传**、**SFTP 传送文件**；MCP **绑定 0.0.0.0**、展示 **本机局域网 IP**。
 - 管理端 i18n：显式 **`ReloadableResourceBundleMessageSource`** + **`messages.properties`** 回退，UTF-8 全链路。
 - 嵌入基址：未配置 **`AIOPS_PUBLIC_BASE_URL`** 时按 **本机局域网 IPv4 + 端口** 自动生成（**`PublicBaseUrlService`** / **`LocalIpv4Address`**）。
 - **2026-03-30（wcy）**：完整按文件说明见下方 **「2026-03-30 变更归档」**；**.gitignore** 排除管理端 `*.log` 与 **`client_exe/.aiops/`**。
+- **2026-03-31**：管理台 **`login` / `index` / `providers`** 模板统一切至暗色玻璃风视觉；**`admin_server/pom.xml`** 固定 **Spring Boot 3.5.6**、**JDK 25**、**Lombok 注解处理器路径**；**`ManageConsoleController.providers`** 单次查库 **`providersRows`** 供 Vue 渲染；**README / README_EN / 本文档** 补充 Gitee 地址、JDK25+Lombok 编译提示、**`max-validity-hours`** 文档与 UI 说明。
 
 ---
 

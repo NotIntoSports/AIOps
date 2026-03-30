@@ -5,67 +5,87 @@
     <meta name="viewport" content="width=device-width, initial-scale=1"/>
     <title th:text="#{codes.page_title}">AI-Ops</title>
     <style>
-        body { font-family: system-ui, sans-serif; background: #0f1419; color: #e7ecf3; margin: 0; padding: 1.25rem; }
-        a { color: #58a6ff; }
-        header { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: 1.25rem; }
+        :root{
+            --bg:#070913; --panel:rgba(17,23,37,.62); --line:rgba(149,181,255,.24); --text:#e8eeff; --muted:#9baecc;
+            --accent:#6ea8ff; --accent2:#9f7bff;
+        }
+        body {
+            font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            color: var(--text); margin: 0; padding: 1.25rem;
+            background:
+                radial-gradient(80vw 60vh at 12% -10%, rgba(110,168,255,.30), transparent 62%),
+                radial-gradient(75vw 60vh at 88% 110%, rgba(159,123,255,.26), transparent 66%),
+                linear-gradient(140deg, #06080f, #0a1222 45%, #070a16 100%);
+        }
+        body::before{
+            content:""; position:fixed; inset:0; pointer-events:none; opacity:.28;
+            background: repeating-linear-gradient(120deg, rgba(255,255,255,.03) 0 1px, transparent 1px 22px);
+        }
+        a { color: #8dc0ff; }
+        header { position:sticky; top:0; z-index:8; display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: 1.25rem; padding: .6rem .3rem; backdrop-filter: blur(8px); }
         .spacer { flex: 1; }
         .acct { position: relative; margin-left: auto; }
-        .acct-btn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid #3a4354; background: #4f342f; color: #fff; font-weight: 700; cursor: pointer; }
+        .acct-btn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: linear-gradient(130deg,#25324f,#2d2245); color: #fff; font-weight: 700; cursor: pointer; }
         .acct-menu {
             display: none; position: absolute; right: 0; top: 40px; min-width: 210px; z-index: 30;
-            background: #161b22; border: 1px solid #2d3a4f; border-radius: 10px; padding: 0.55rem;
+            background: rgba(14,19,31,.92); border: 1px solid var(--line); border-radius: 10px; padding: 0.55rem;
             box-shadow: 0 8px 24px rgba(0,0,0,0.38);
         }
         .acct.open .acct-menu { display: block; }
-        .acct-user { font-size: 0.8rem; color: #8b9bb4; margin: 0.1rem 0 0.45rem; word-break: break-all; }
+        .acct-user { font-size: 0.8rem; color: var(--muted); margin: 0.1rem 0 0.45rem; word-break: break-all; }
         .acct-menu a { display: block; text-decoration: none; padding: 0.42rem 0.5rem; border-radius: 6px; color: #e7ecf3; font-size: 0.83rem; }
-        .acct-menu a:hover { background: #21262d; }
+        .acct-menu a:hover { background: rgba(154,180,255,.14); }
         h1 { font-size: 1.25rem; margin: 0; }
-        .lang { font-size: 0.75rem; color: #8b9bb4; }
+        .lang { font-size: 0.75rem; color: var(--muted); }
         .lang a { margin-right: 0.5rem; }
-        .card { background: #1a2332; border: 1px solid #2d3a4f; border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
+        .card {
+            backdrop-filter: blur(12px);
+            background: linear-gradient(165deg, rgba(18,24,40,.82), rgba(12,18,31,.56));
+            border: 1px solid var(--line); border-radius: 14px; padding: 1rem; margin-bottom: 1rem;
+            box-shadow: 0 24px 52px rgba(6,10,20,.38), inset 0 1px 0 rgba(255,255,255,.04);
+        }
         table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
-        th, td { text-align: left; padding: 0.5rem 0.4rem; border-bottom: 1px solid #2d3a4f; }
-        th { color: #8b9bb4; font-weight: 500; }
+        th, td { text-align: left; padding: 0.5rem 0.4rem; border-bottom: 1px solid rgba(149,181,255,.2); }
+        th { color: var(--muted); font-weight: 500; }
         .on { color: #3fb950; }
-        .off { color: #8b9bb4; }
+        .off { color: var(--muted); }
         .revoked { color: #f85149; }
         .quota { color: #d29922; }
-        .bar { height: 8px; background: #30363d; border-radius: 4px; overflow: hidden; min-width: 80px; }
-        .bar > i { display: block; height: 100%; background: #3d8bfd; }
+        .bar { height: 8px; background: rgba(149,181,255,.16); border-radius: 4px; overflow: hidden; min-width: 80px; }
+        .bar > i { display: block; height: 100%; background: linear-gradient(90deg,var(--accent),var(--accent2)); }
         form.inline { display: inline; }
-        button, .btn { padding: 0.35rem 0.65rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.8rem; }
+        button, .btn { padding: 0.35rem 0.65rem; border-radius: 10px; border: none; cursor: pointer; font-size: 0.8rem; }
         .btn-danger { background: #f85149; color: #fff; }
-        .btn-muted { background: #30363d; color: #e7ecf3; }
-        .btn-primary { background: #3d8bfd; color: #fff; }
-        label { font-size: 0.8rem; color: #8b9bb4; }
-        input[type="number"], textarea { background: #0f1419; border: 1px solid #2d3a4f; color: #e7ecf3; padding: 0.4rem; border-radius: 6px; }
+        .btn-muted { background: rgba(139,155,180,.28); color: #e7ecf3; }
+        .btn-primary { background: linear-gradient(90deg,var(--accent),var(--accent2)); color: #fff; box-shadow:0 8px 18px rgba(90,131,255,.28); }
+        label { font-size: 0.8rem; color: var(--muted); }
+        input[type="number"], textarea { background: rgba(8,13,24,.74); border: 1px solid rgba(153,181,255,.26); color: #e7ecf3; padding: 0.4rem; border-radius: 10px; }
         textarea { width: 100%; min-height: 4rem; font-family: monospace; font-size: 0.75rem; box-sizing: border-box; }
         .mono { font-family: ui-monospace, monospace; font-size: 0.75rem; word-break: break-all; }
         .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.5rem; }
         .copy-tools, .copy-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
-        .copy-status { font-size: 0.75rem; color: #8b9bb4; min-height: 1em; }
+        .copy-status { font-size: 0.75rem; color: var(--muted); min-height: 1em; }
         .copy-inline button { white-space: nowrap; }
         .btn-ops-disabled {
-            background: #30363d !important;
-            color: #8b9bb4 !important;
+            background: rgba(139,155,180,.28) !important;
+            color: var(--muted) !important;
             cursor: not-allowed;
             pointer-events: none;
             opacity: 0.85;
         }
-        .btn-ghost { background: #21262d; color: #e7ecf3; }
+        .btn-ghost { background: rgba(139,155,180,.24); color: #e7ecf3; }
         .modal-overlay {
             display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 1000;
             align-items: center; justify-content: center; padding: 1rem;
         }
         .modal-overlay.open { display: flex; }
         .modal-box {
-            background: #1a2332; border: 1px solid #2d3a4f; border-radius: 10px; padding: 1.25rem;
+            background: linear-gradient(165deg, rgba(18,24,40,.95), rgba(12,18,31,.9)); border: 1px solid var(--line); border-radius: 10px; padding: 1.25rem;
             max-width: 28rem; width: 100%; box-shadow: 0 8px 32px rgba(0,0,0,0.4);
         }
         .modal-box h3 { margin: 0 0 1rem; font-size: 1rem; }
         .modal-box dl { margin: 0; font-size: 0.875rem; }
-        .modal-box dt { color: #8b9bb4; margin-top: 0.65rem; }
+        .modal-box dt { color: var(--muted); margin-top: 0.65rem; }
         .modal-box dt:first-child { margin-top: 0; }
         .modal-box dd { margin: 0.2rem 0 0; font-family: ui-monospace, monospace; }
         .modal-actions { margin-top: 1rem; text-align: right; }
@@ -106,25 +126,43 @@
     <p style="font-size:0.8rem;color:#8b9bb4;margin:0 0 0.75rem;" th:text="#{codes.embed_hint(${publicBaseUrl})}">url</p>
     <p style="font-size:0.8rem;color:#8b9bb4;margin:0 0 0.75rem;"
        th:text="#{codes.validity_hint(${defaultValidityHours},${maxValidityHours})}">hint</p>
-    <form th:action="@{/manage/auth-codes/generate}" method="post" style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:flex-end;">
-        <div>
-            <label for="totalQuota" th:text="#{codes.label.quota}">Quota</label><br/>
-            <input type="number" id="totalQuota" name="totalQuota" value="100000" min="1" required/>
-        </div>
-        <div>
-            <label for="validityHours" th:text="#{codes.label.hours}">Hours</label><br/>
-            <input type="number" id="validityHours" name="validityHours"
-                   th:value="${defaultValidityHours}"
-                   min="1" th:attr="max=${maxValidityHours}" required/>
-        </div>
-        <button type="submit" class="btn-primary" th:text="#{codes.btn.generate}">Go</button>
-    </form>
+    <div id="genFormApp">
+        <form th:action="@{/manage/auth-codes/generate}" method="post" @submit="beforeGenerateSubmit"
+              style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:flex-end;">
+            <div>
+                <label for="totalQuota" th:text="#{codes.label.quota}">Quota</label><br/>
+                <input type="number" id="totalQuota" name="totalQuota" v-model.number="totalQuota" min="1" required/>
+            </div>
+            <div>
+                <label for="validityValue" th:text="#{codes.label.validity_value}">Value</label><br/>
+                <input type="number" id="validityValue" v-model.number="validityValue" min="1" :max="validityMax" required/>
+            </div>
+            <div>
+                <label for="validityUnit" th:text="#{codes.label.validity_unit}">Unit</label><br/>
+                <select id="validityUnit" v-model="validityUnit"
+                        style="background:#0f1419; border:1px solid #2d3a4f; color:#e7ecf3; padding:0.35rem; border-radius:6px;">
+                    <option value="hours" th:text="#{codes.unit.hours}">Hours</option>
+                    <option value="days" th:text="#{codes.unit.days}">Days</option>
+                </select>
+            </div>
+            <input type="hidden" name="validityHours" :value="computedValidityHours"/>
+            <button type="submit" class="btn-primary" th:text="#{codes.btn.generate}">Go</button>
+        </form>
+        <form th:action="@{/manage/auth-codes/default-validity}" method="post" @submit="beforeSetDefaultSubmit"
+              style="display:flex;gap:0.6rem;align-items:center;margin-top:0.75rem;">
+            <input type="hidden" name="value" :value="validityValue"/>
+            <input type="hidden" name="unit" :value="validityUnit"/>
+            <button type="submit" class="btn btn-muted" th:text="#{codes.btn.set_default_validity}">Set default</button>
+            <span class="copy-status">{{ defaultHint }}</span>
+        </form>
+    </div>
 </div>
 
+<div id="manageDashApp">
 <div class="card" id="usageStatsCard">
     <div class="section-head" style="margin-bottom:0.75rem;">
         <strong th:text="#{usage.title}">模型消耗统计</strong>
-        <span class="copy-status" id="usageTotalLabel" th:text="#{usage.total_tokens(${usageTotalTokens})}">总消耗</span>
+        <span class="copy-status" id="usageTotalLabel">{{ (texts.usageTotalPrefix || 'Total tokens used: ') + usageTotalTokens }}</span>
     </div>
     <table>
         <thead>
@@ -137,20 +175,20 @@
         </tr>
         </thead>
         <tbody id="usageTableBody">
-        <tr th:each="u,st : ${usageRows}">
-            <td th:text="${st.index + 1 + usagePage * usageSize}">1</td>
-            <td th:text="${u.provider}">provider</td>
-            <td class="mono" th:text="${u.model}">model</td>
-            <td th:text="${u.tokens}">0</td>
-            <td th:text="${u.requests}">0</td>
+        <tr v-for="(u, idx) in usageRows" :key="(u.provider || '-') + '|' + (u.model || '-') + '|' + idx">
+            <td>{{ usagePage * usageSize + idx + 1 }}</td>
+            <td>{{ u.provider || '—' }}</td>
+            <td class="mono">{{ u.model || '—' }}</td>
+            <td>{{ Number(u.tokens || 0) }}</td>
+            <td>{{ Number(u.requests || 0) }}</td>
         </tr>
         </tbody>
     </table>
     <div class="section-head" style="margin-top:0.6rem;">
-        <span class="copy-status" id="usagePageState" th:text="|#{usage.page}: ${usagePage + 1} / ${usageTotalPages > 0 ? usageTotalPages : 1}|">page</span>
+        <span class="copy-status" id="usagePageState">{{ (texts.usagePage || 'Page') + ': ' + (usagePage + 1) + ' / ' + usageTotalPages }}</span>
         <div class="copy-tools">
-            <button type="button" class="btn btn-muted" id="usagePrevBtn" th:text="#{usage.prev}">上一页</button>
-            <button type="button" class="btn btn-muted" id="usageNextBtn" th:text="#{usage.next}">下一页</button>
+            <button type="button" class="btn btn-muted" id="usagePrevBtn" @click="loadUsagePage(usagePage - 1)" :disabled="usagePage <= 0" th:text="#{usage.prev}">上一页</button>
+            <button type="button" class="btn btn-muted" id="usageNextBtn" @click="loadUsagePage(usagePage + 1)" :disabled="usagePage >= usageTotalPages - 1" th:text="#{usage.next}">下一页</button>
         </div>
     </div>
 </div>
@@ -160,7 +198,7 @@
         <strong th:text="#{codes.live_title}">Live</strong>
         <div class="copy-tools">
             <label for="codeStatusFilter" style="font-size:0.8rem; color:#8b9bb4;" th:text="#{codes.filter.label}">Filter</label>
-            <select id="codeStatusFilter" style="background:#0f1419; border:1px solid #2d3a4f; color:#e7ecf3; padding:0.35rem; border-radius:6px; font-size:0.8rem;">
+            <select id="codeStatusFilter" v-model="currentStatusFilter" style="background:#0f1419; border:1px solid #2d3a4f; color:#e7ecf3; padding:0.35rem; border-radius:6px; font-size:0.8rem;">
                 <option value="all" th:text="#{codes.filter.all}">All</option>
                 <option value="active" th:text="#{codes.filter.active}">Active only</option>
                 <option value="revoked" th:text="#{codes.filter.revoked}">Revoked only</option>
@@ -168,6 +206,7 @@
             <label for="codeUuidSearch" style="font-size:0.8rem; color:#8b9bb4;" th:text="#{codes.filter.uuid}">UUID</label>
             <input id="codeUuidSearch"
                    type="text"
+                   v-model="currentUuidFilter"
                    th:attr="placeholder=#{codes.filter.uuid.ph}"
                    style="background:#0f1419; border:1px solid #2d3a4f; color:#e7ecf3; padding:0.35rem; border-radius:6px; font-size:0.8rem; width: 14rem;"/>
             <span id="autoRefreshState" class="copy-status"
@@ -194,54 +233,37 @@
         </tr>
         </thead>
         <tbody id="codesTableBody">
-        <tr th:each="c : ${codes}"
-            th:attr="data-status=${c.status},data-uuid=${c.code}"
-            th:with="online=${c.lastHeartbeat != null and T(java.time.Duration).between(c.lastHeartbeat, now).getSeconds() le onlineSeconds}">
-            <td th:text="${c.id}">1</td>
-            <td class="mono">
-                <span th:text="${c.code}">uuid</span>
-            </td>
-            <td th:classappend="${c.status == 'REVOKED'} ? 'revoked' : (${c.status == 'QUOTA_EXHAUSTED'} ? 'quota' : '')" th:text="${c.status}">ACTIVE</td>
-            <td th:classappend="${online} ? 'on' : 'off'" th:text="${online} ? #{codes.online} : #{codes.offline}">—</td>
-            <td th:text="${c.lastComputerName ?: '—'}">—</td>
-            <td class="mono" th:text="${c.lastIp ?: '—'}">—</td>
-            <td class="mono" th:text="${c.bindMac ?: '—'}">—</td>
-            <td th:with="pct=${c.totalQuota > 0 ? (100.0 * c.usedTokens / c.totalQuota) : 0}, w=${pct > 100 ? 100 : pct}">
-                <span th:text="|${c.usedTokens} / ${c.totalQuota}|">0 / 0</span>
-                <div class="bar">
-                    <i th:style="'width:' + ${w} + '%'"></i>
-                </div>
-            </td>
-            <td th:text="${c.lifetimeUsedTokens}">0</td>
-            <td class="mono" th:text="${(c.lastAiProvider != null ? c.lastAiProvider : '—') + (c.lastAiModel != null ? ' / ' + c.lastAiModel : '')}">—</td>
-            <td class="mono" th:text="${c.lastHeartbeat != null} ? ${#temporals.format(c.lastHeartbeat, 'yyyy-MM-dd HH:mm:ss')} : '—'">—</td>
+        <tr v-for="row in filteredRows" :key="row.id" :data-status="row.status" :data-uuid="row.code">
+            <td>{{ row.id }}</td>
+            <td class="mono"><span>{{ row.code }}</span></td>
+            <td :class="statusClass(row.status)">{{ row.status || '—' }}</td>
+            <td :class="row.online ? 'on' : 'off'">{{ row.online ? texts.online : texts.offline }}</td>
+            <td>{{ row.lastComputerName || '—' }}</td>
+            <td class="mono">{{ row.lastIp || '—' }}</td>
+            <td class="mono">{{ row.bindMac || '—' }}</td>
             <td>
-                <button type="button" class="btn btn-ghost btn-details"
-                        th:attr="data-id=${c.id},data-uuid=${c.code},data-authpack=${authPacks[c.id]},data-lifetime=${c.lifetimeUsedTokens},data-created=${c.createdAt != null ? #temporals.format(c.createdAt, 'yyyy-MM-dd HH:mm:ss') : ''}"
-                        th:text="#{codes.btn.details}">详情</button>
+                <span>{{ Number(row.usedTokens || 0) }} / {{ Number(row.totalQuota || 0) }}</span>
+                <div class="bar"><i :style="{ width: usageWidth(row) + '%' }"></i></div>
+            </td>
+            <td>{{ Number(row.lifetimeUsedTokens || 0) }}</td>
+            <td class="mono">{{ aiLine(row) }}</td>
+            <td class="mono">{{ row.lastHeartbeatText || '—' }}</td>
+            <td>
+                <button type="button" class="btn btn-ghost btn-details" @click="openDetail(row)" th:text="#{codes.btn.details}">详情</button>
             </td>
             <td>
-                <a th:if="${online}" class="btn btn-primary" style="background:#238636;color:#fff;text-decoration:none;display:inline-block;padding:0.35rem 0.65rem;border-radius:6px;font-size:0.8rem;"
-                   th:href="@{/ops/console/{code}(code=${c.code})}" th:text="#{codes.btn.ops_console}">Ops</a>
-                <span th:unless="${online}" class="btn btn-primary btn-ops-disabled"
-                      th:text="#{codes.btn.ops_console}" th:title="#{codes.ops_console_offline_hint}">Ops</span>
+                <a v-if="row.online" class="btn btn-primary" style="background:#238636;color:#fff;text-decoration:none;display:inline-block;padding:0.35rem 0.65rem;border-radius:6px;font-size:0.8rem;"
+                   :href="'/ops/console/' + encodeURIComponent(row.code)" th:text="#{codes.btn.ops_console}">Ops</a>
+                <span v-else class="btn btn-primary btn-ops-disabled" :title="texts.opsOfflineHint" th:text="#{codes.btn.ops_console}">Ops</span>
             </td>
             <td>
-                <form class="inline"
-                      th:if="${c.status == 'REVOKED'}"
-                      th:action="@{/manage/auth-codes/{id}/enable(id=${c.id})}"
-                      method="post">
+                <form class="inline" v-if="row.status === 'REVOKED'" :action="'/manage/auth-codes/' + row.id + '/enable'" method="post">
                     <button type="submit" class="btn-primary" th:text="#{codes.btn.enable}">Enable</button>
                 </form>
-                <form class="inline"
-                      th:unless="${c.status == 'REVOKED'}"
-                      th:action="@{/manage/auth-codes/{id}/revoke(id=${c.id})}"
-                      method="post"
-                      th:onsubmit="|return confirm([[#{codes.confirm.revoke}]])|;">
+                <form class="inline" v-else :action="'/manage/auth-codes/' + row.id + '/revoke'" method="post" :onsubmit="'return confirm(`' + (texts.confirmRevoke || 'Revoke this code?') + '`)'">
                     <button type="submit" class="btn-danger" th:text="#{codes.btn.revoke}">Rv</button>
                 </form>
-                <form class="inline" th:action="@{/manage/auth-codes/{id}/reset-usage(id=${c.id})}" method="post"
-                      th:onsubmit="|return confirm([[#{codes.confirm.reset}]])|;">
+                <form class="inline" :action="'/manage/auth-codes/' + row.id + '/reset-usage'" method="post" :onsubmit="'return confirm(`' + (texts.confirmReset || 'Reset consumed tokens?') + '`)'">
                     <button type="submit" class="btn-muted" th:text="#{codes.btn.reset}">Rs</button>
                 </form>
             </td>
@@ -250,19 +272,19 @@
     </table>
 </div>
 
-<div id="codeDetailModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="codeDetailModalTitle">
+<div id="codeDetailModal" class="modal-overlay" :class="{ open: detailOpen }" role="dialog" aria-modal="true" aria-labelledby="codeDetailModalTitle">
     <div class="modal-box">
         <h3 id="codeDetailModalTitle" th:text="#{codes.details.title}">详情</h3>
         <dl>
             <dt th:text="#{codes.details.lifetime}">累计消耗</dt>
-            <dd id="codeDetailLifetime">—</dd>
+            <dd id="codeDetailLifetime">{{ detailRow ? (detailRow.lifetimeUsedTokens || 0) : '—' }}</dd>
             <dt th:text="#{codes.details.created}">创建时间</dt>
-            <dd id="codeDetailCreated">—</dd>
+            <dd id="codeDetailCreated">{{ detailRow && detailRow.createdAtText ? detailRow.createdAtText : '—' }}</dd>
             <dt th:text="#{codes.details.uuid}">UUID</dt>
-            <dd id="codeDetailUuid">—</dd>
+            <dd id="codeDetailUuid">{{ detailRow && detailRow.code ? detailRow.code : '—' }}</dd>
             <dt th:text="#{codes.details.auth_pack}">Auth pack</dt>
             <dd>
-                <textarea id="codeDetailAuthPack" readonly style="width:100%; min-height:5.5rem; font-family: ui-monospace, monospace; font-size:0.75rem;"></textarea>
+                <textarea id="codeDetailAuthPack" readonly style="width:100%; min-height:5.5rem; font-family: ui-monospace, monospace; font-size:0.75rem;">{{ detailRow && detailRow.authPack ? detailRow.authPack : '' }}</textarea>
                 <div style="margin-top:0.4rem;">
                     <button type="button"
                             class="btn btn-muted"
@@ -277,7 +299,7 @@
         <div style="margin-top:1rem; border-top:1px solid #2d3a4f; padding-top:1rem;">
             <h3 style="margin:0 0 0.75rem; font-size:0.95rem;" th:text="#{codes.extend.title}">Extend & add tokens</h3>
             <form id="codeExtendForm" th:action="@{/manage/auth-codes/extend}" method="post" style="display:flex; flex-wrap:wrap; gap:0.75rem; align-items:flex-end;">
-                <input type="hidden" name="id" id="codeExtendId"/>
+                <input type="hidden" name="id" id="codeExtendId" :value="detailRow ? detailRow.id : ''"/>
                 <div>
                     <label for="addHours" th:text="#{codes.extend.hours}">Hours</label><br/>
                     <input type="number" id="addHours" name="addHours" min="0" max="24" value="0"/>
@@ -297,17 +319,21 @@
             <div style="font-size:0.75rem; color:#8b9bb4; margin-top:0.5rem;" th:text="#{codes.extend.hint}">Hint</div>
         </div>
         <div class="modal-actions">
-            <button type="button" class="btn btn-muted" id="codeDetailModalClose" th:text="#{codes.details.close}">关闭</button>
+            <button type="button" class="btn btn-muted" id="codeDetailModalClose" @click="closeDetailModal" th:text="#{codes.details.close}">关闭</button>
         </div>
     </div>
 </div>
+</div>
 
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
 <script th:inline="javascript">
     window.manageConfig = {
         refreshMs: /*[[${autoRefreshMs}]]*/ 5000,
         usagePage: /*[[${usagePage}]]*/ 0,
         usageSize: /*[[${usageSize}]]*/ 4,
         usageTotalPages: /*[[${usageTotalPages}]]*/ 1,
+        defaultValidityHours: /*[[${defaultValidityHours}]]*/ 6,
+        maxValidityHours: /*[[${maxValidityHours}]]*/ 168,
         texts: {
             online: /*[[#{codes.online}]]*/ 'Online',
             offline: /*[[#{codes.offline}]]*/ 'Offline',
@@ -333,7 +359,10 @@
             filterActive: /*[[#{codes.filter.active}]]*/ 'Active only',
             filterRevoked: /*[[#{codes.filter.revoked}]]*/ 'Revoked only',
             usagePage: /*[[#{usage.page}]]*/ 'Page',
-            usageTotalPrefix: /*[[#{usage.total_prefix}]]*/ 'Total tokens used: '
+            usageTotalPrefix: /*[[#{usage.total_prefix}]]*/ 'Total tokens used: ',
+            validityRuleHoursOver24: /*[[#{codes.validity.rule.hours_over_24}]]*/ 'Over 24 hours, please use days.',
+            validityRuleDaysMax7: /*[[#{codes.validity.rule.days_max_7}]]*/ 'Default validity max is 7 days.',
+            defaultValidityHint: /*[[#{codes.default_validity.hint}]]*/ 'Current default: '
         }
     };
 </script>
@@ -354,187 +383,83 @@
         }
         const config = window.manageConfig || {};
         const texts = config.texts || {};
+        const vueRoot = document.getElementById('genFormApp');
+        if (vueRoot && window.Vue) {
+            const initH = Number(config.defaultValidityHours || 6);
+            const initUnit = initH > 24 ? 'days' : 'hours';
+            const initVal = initH > 24 ? Math.max(1, Math.ceil(initH / 24)) : Math.max(1, initH);
+            window.Vue.createApp({
+                data() {
+                    return {
+                        totalQuota: 100000,
+                        validityValue: initVal,
+                        validityUnit: initUnit,
+                        maxHours: Math.max(1, Number(config.maxValidityHours || 168))
+                    };
+                },
+                computed: {
+                    validityMax() {
+                        return this.validityUnit === 'days' ? 7 : 24;
+                    },
+                    computedValidityHours() {
+                        const v = Math.max(1, Number(this.validityValue || 1));
+                        return this.validityUnit === 'days' ? (v * 24) : v;
+                    },
+                    defaultHint() {
+                        const v = Math.max(1, Number(this.validityValue || 1));
+                        const unitTxt = this.validityUnit === 'days' ? 'd' : 'h';
+                        return (texts.defaultValidityHint || 'Current default: ') + v + unitTxt;
+                    }
+                },
+                methods: {
+                    normalize() {
+                        if (this.validityUnit === 'hours') {
+                            if (this.validityValue > 24) {
+                                this.validityValue = 24;
+                            }
+                        } else {
+                            if (this.validityValue > 7) {
+                                this.validityValue = 7;
+                            }
+                        }
+                        if (this.validityValue < 1 || !Number.isFinite(this.validityValue)) {
+                            this.validityValue = 1;
+                        }
+                    },
+                    beforeGenerateSubmit(e) {
+                        this.normalize();
+                        if (this.validityUnit === 'hours' && this.validityValue > 24) {
+                            window.alert(texts.validityRuleHoursOver24 || 'Over 24 hours, please use days.');
+                            e.preventDefault();
+                            return false;
+                        }
+                        if (this.validityUnit === 'days' && this.validityValue > 7) {
+                            window.alert(texts.validityRuleDaysMax7 || 'Default validity max is 7 days.');
+                            e.preventDefault();
+                            return false;
+                        }
+                        if (this.computedValidityHours > this.maxHours) {
+                            window.alert(texts.validityRuleDaysMax7 || 'Default validity max is 7 days.');
+                            e.preventDefault();
+                            return false;
+                        }
+                        return true;
+                    },
+                    beforeSetDefaultSubmit(e) {
+                        return this.beforeGenerateSubmit(e);
+                    }
+                },
+                watch: {
+                    validityUnit() {
+                        this.normalize();
+                    }
+                },
+                mounted() {
+                    this.normalize();
+                }
+            }).mount('#genFormApp');
+        }
         const refreshMs = Number(config.refreshMs || 5000);
-        const tableBody = document.getElementById('codesTableBody');
-        const refreshState = document.getElementById('autoRefreshState');
-        const codeStatusFilter = document.getElementById('codeStatusFilter');
-        const codeUuidSearch = document.getElementById('codeUuidSearch');
-        const usageTableBody = document.getElementById('usageTableBody');
-        const usageTotalLabel = document.getElementById('usageTotalLabel');
-        const usagePageState = document.getElementById('usagePageState');
-        const usagePrevBtn = document.getElementById('usagePrevBtn');
-        const usageNextBtn = document.getElementById('usageNextBtn');
-        let refreshInFlight = false;
-        let currentStatusFilter = 'all';
-        let currentUuidFilter = '';
-        let usagePage = Number(config.usagePage || 0);
-        const usageSize = Number(config.usageSize || 4);
-        let usageTotalPages = Math.max(1, Number(config.usageTotalPages || 1));
-
-        function escapeHtml(value) {
-            return String(value ?? '')
-                .replaceAll('&', '&amp;')
-                .replaceAll('<', '&lt;')
-                .replaceAll('>', '&gt;')
-                .replaceAll('"', '&quot;')
-                .replaceAll("'", '&#39;');
-        }
-
-        function updateRefreshState(text) {
-            if (refreshState) {
-                refreshState.textContent = text;
-            }
-        }
-
-        function statusClass(status) {
-            if (status === 'REVOKED') {
-                return 'revoked';
-            }
-            if (status === 'QUOTA_EXHAUSTED') {
-                return 'quota';
-            }
-            return '';
-        }
-
-        function safeText(value) {
-            const text = (value || '').trim();
-            return text ? escapeHtml(text) : '&mdash;';
-        }
-
-        function applyTableFilter() {
-            if (!tableBody) {
-                return;
-            }
-            const mode = currentStatusFilter;
-            const uq = (currentUuidFilter || '').trim().toLowerCase();
-            for (const tr of tableBody.querySelectorAll('tr')) {
-                const st = (tr.getAttribute('data-status') || '').toUpperCase();
-                const uid = (tr.getAttribute('data-uuid') || '').toLowerCase();
-                let show = true;
-                if (mode === 'active') {
-                    show = st === 'ACTIVE';
-                } else if (mode === 'revoked') {
-                    show = st === 'REVOKED';
-                }
-                if (show && uq) {
-                    show = uid.includes(uq);
-                }
-                tr.style.display = show ? '' : 'none';
-            }
-        }
-
-        function renderUsageRows(rows) {
-            if (!usageTableBody) return;
-            if (!rows || rows.length === 0) {
-                usageTableBody.innerHTML = '';
-                return;
-            }
-            const start = usagePage * usageSize;
-            usageTableBody.innerHTML = rows.map(function (r, idx) {
-                return '<tr>' +
-                    '<td>' + (start + idx + 1) + '</td>' +
-                    '<td>' + safeText(r.provider) + '</td>' +
-                    '<td class="mono">' + safeText(r.model) + '</td>' +
-                    '<td>' + Number(r.tokens || 0) + '</td>' +
-                    '<td>' + Number(r.requests || 0) + '</td>' +
-                    '</tr>';
-            }).join('');
-        }
-
-        function refreshUsagePager() {
-            if (usagePageState) {
-                usagePageState.textContent = (texts.usagePage || 'Page') + ': ' + (usagePage + 1) + ' / ' + usageTotalPages;
-            }
-            if (usagePrevBtn) usagePrevBtn.disabled = usagePage <= 0;
-            if (usageNextBtn) usageNextBtn.disabled = usagePage >= (usageTotalPages - 1);
-        }
-
-        async function loadUsagePage(page) {
-            const p = Math.max(0, Number(page || 0));
-            try {
-                const res = await fetch('/manage/usage-models?page=' + p + '&size=' + usageSize, {
-                    method: 'GET',
-                    headers: { 'Accept': 'application/json' },
-                    credentials: 'same-origin'
-                });
-                if (!res.ok) return;
-                const data = await res.json();
-                usagePage = Number(data.page || 0);
-                usageTotalPages = Math.max(1, Number(data.totalPages || 1));
-                renderUsageRows(Array.isArray(data.rows) ? data.rows : []);
-                if (usageTotalLabel) {
-                    const prefix = texts.usageTotalPrefix || 'Total tokens used: ';
-                    usageTotalLabel.textContent = prefix + Number(data.totalTokens || 0);
-                }
-                refreshUsagePager();
-            } catch (_e) {
-            }
-        }
-
-        function buildRowHtml(row) {
-            const id = Number(row.id || 0);
-            const code = row.code || '';
-            const authPack = row.authPack || '';
-            const status = row.status || '';
-            const online = Boolean(row.online);
-            const onlineText = online ? (texts.online || 'Online') : (texts.offline || 'Offline');
-            const onlineClass = online ? 'on' : 'off';
-            const used = Number(row.usedTokens || 0);
-            const total = Number(row.totalQuota || 0);
-            const width = Math.max(0, Math.min(100, Number(row.usageWidth || 0)));
-            const lifetime = Number(row.lifetimeUsedTokens || 0);
-            const aiProvider = (row.lastAiProvider || '').trim();
-            const aiModel = (row.lastAiModel || '').trim();
-            const aiLine = aiProvider ? (aiModel ? (aiProvider + ' / ' + aiModel) : aiProvider) : '&mdash;';
-            const heartbeat = row.lastHeartbeatText ? escapeHtml(row.lastHeartbeatText) : '&mdash;';
-            const opsLabel = texts.opsConsole || 'Ops console';
-            const opsOfflineTitle = texts.opsOfflineHint || '';
-            const detailsLabel = texts.detailsBtn || 'Details';
-            const lifetimeVal = String(row.lifetimeUsedTokens != null ? row.lifetimeUsedTokens : 0);
-            const createdRaw = row.createdAtText ? String(row.createdAtText) : '';
-            const confirmRevoke = texts.confirmRevoke || 'Revoke this code?';
-            const confirmReset = texts.confirmReset || 'Reset consumed tokens?';
-
-            const opsCell = online
-                ? '<a class="btn btn-primary" style="background:#238636;color:#fff;text-decoration:none;display:inline-block;padding:0.35rem 0.65rem;border-radius:6px;font-size:0.8rem;" href="/ops/console/' + escapeHtml(code) + '">' +
-                escapeHtml(opsLabel) + '</a>'
-                : '<span class="btn btn-primary btn-ops-disabled" title="' + escapeHtml(opsOfflineTitle) + '">' + escapeHtml(opsLabel) + '</span>';
-
-            return '<tr data-status="' + escapeHtml(status) + '" data-uuid="' + escapeHtml(code) + '">' +
-                '<td>' + id + '</td>' +
-                '<td class="mono"><span>' + escapeHtml(code) + '</span></td>' +
-                '<td class="' + statusClass(status) + '">' + escapeHtml(status) + '</td>' +
-                '<td class="' + onlineClass + '">' + escapeHtml(onlineText) + '</td>' +
-                '<td>' + safeText(row.lastComputerName) + '</td>' +
-                '<td class="mono">' + safeText(row.lastIp) + '</td>' +
-                '<td class="mono">' + safeText(row.bindMac) + '</td>' +
-                '<td>' +
-                '<span>' + used + ' / ' + total + '</span>' +
-                '<div class="bar"><i style="width:' + width + '%"></i></div>' +
-                '</td>' +
-                '<td>' + lifetime + '</td>' +
-                '<td class="mono">' + (aiLine === '&mdash;' ? aiLine : escapeHtml(aiLine)) + '</td>' +
-                '<td class="mono">' + heartbeat + '</td>' +
-                '<td>' +
-                '<button type="button" class="btn btn-ghost btn-details" data-id="' + id + '" data-uuid="' + escapeHtml(code) + '" data-authpack="' + escapeHtml(authPack) + '" data-lifetime="' + escapeHtml(lifetimeVal) + '" data-created="' + escapeHtml(createdRaw) + '">' +
-                escapeHtml(detailsLabel) +
-                '</button>' +
-                '</td>' +
-                '<td>' + opsCell + '</td>' +
-                '<td>' +
-                (status === 'REVOKED'
-                    ? '<form class="inline" action="/manage/auth-codes/' + id + '/enable" method="post">' +
-                      '<button type="submit" class="btn-primary">' + escapeHtml(texts.enable || 'Enable') + '</button>' +
-                      '</form> '
-                    : '<form class="inline" action="/manage/auth-codes/' + id + '/revoke" method="post" data-confirm="' + escapeHtml(confirmRevoke) + '">' +
-                      '<button type="submit" class="btn-danger">' + escapeHtml(texts.revoke || 'Revoke') + '</button>' +
-                      '</form> ') +
-                '<form class="inline" action="/manage/auth-codes/' + id + '/reset-usage" method="post" data-confirm="' + escapeHtml(confirmReset) + '">' +
-                '<button type="submit" class="btn-muted">' + escapeHtml(texts.reset || 'Reset usage') + '</button>' +
-                '</form>' +
-                '</td>' +
-                '</tr>';
-        }
 
         async function copyText(text) {
             if (navigator.clipboard && window.isSecureContext) {
@@ -619,122 +544,104 @@
             }
         });
 
-        async function refreshLiveRows() {
-            if (!tableBody || refreshInFlight || document.visibilityState !== 'visible') {
-                return;
-            }
-            refreshInFlight = true;
-            const scroller = document.getElementById('codesScroller');
-            const prevScrollTop = scroller ? scroller.scrollTop : 0;
-            try {
-                const response = await fetch('/manage/auth-codes/live', {
-                    method: 'GET',
-                    headers: { 'Accept': 'application/json' },
-                    credentials: 'same-origin'
-                });
-                const contentType = response.headers.get('Content-Type') || '';
-                if (!response.ok || !contentType.includes('application/json')) {
-                    throw new Error('bad response');
+        if (document.getElementById('manageDashApp') && window.Vue) {
+            window.Vue.createApp({
+                data() {
+                    return {
+                        texts,
+                        usageRows: [],
+                        usageTotalTokens: 0,
+                        usagePage: Number(config.usagePage || 0),
+                        usageSize: Number(config.usageSize || 4),
+                        usageTotalPages: Math.max(1, Number(config.usageTotalPages || 1)),
+                        rows: [],
+                        currentStatusFilter: 'all',
+                        currentUuidFilter: '',
+                        detailOpen: false,
+                        detailRow: null,
+                        refreshInFlight: false
+                    };
+                },
+                computed: {
+                    filteredRows() {
+                        const uq = (this.currentUuidFilter || '').trim().toLowerCase();
+                        return this.rows.filter((r) => {
+                            const st = String(r.status || '').toUpperCase();
+                            if (this.currentStatusFilter === 'active' && st !== 'ACTIVE') return false;
+                            if (this.currentStatusFilter === 'revoked' && st !== 'REVOKED') return false;
+                            if (uq && !String(r.code || '').toLowerCase().includes(uq)) return false;
+                            return true;
+                        });
+                    }
+                },
+                methods: {
+                    statusClass(status) {
+                        if (status === 'REVOKED') return 'revoked';
+                        if (status === 'QUOTA_EXHAUSTED') return 'quota';
+                        return '';
+                    },
+                    usageWidth(row) {
+                        const used = Number(row.usedTokens || 0);
+                        const total = Number(row.totalQuota || 0);
+                        if (total <= 0) return 0;
+                        return Math.max(0, Math.min(100, (100 * used) / total));
+                    },
+                    aiLine(row) {
+                        const p = String(row.lastAiProvider || '').trim();
+                        const m = String(row.lastAiModel || '').trim();
+                        if (!p && !m) return '—';
+                        return p && m ? (p + ' / ' + m) : (p || m);
+                    },
+                    openDetail(row) {
+                        this.detailRow = row || null;
+                        this.detailOpen = true;
+                    },
+                    closeDetailModal() {
+                        this.detailOpen = false;
+                    },
+                    async loadUsagePage(page) {
+                        const p = Math.max(0, Number(page || 0));
+                        const res = await fetch('/manage/usage-models?page=' + p + '&size=' + this.usageSize, {
+                            method: 'GET', headers: { 'Accept': 'application/json' }, credentials: 'same-origin'
+                        });
+                        if (!res.ok) return;
+                        const data = await res.json();
+                        this.usageRows = Array.isArray(data.rows) ? data.rows : [];
+                        this.usageTotalTokens = Number(data.totalTokens || 0);
+                        this.usagePage = Number(data.page || 0);
+                        this.usageTotalPages = Math.max(1, Number(data.totalPages || 1));
+                    },
+                    async refreshLiveRows() {
+                        if (this.refreshInFlight || document.visibilityState !== 'visible') return;
+                        this.refreshInFlight = true;
+                        try {
+                            const response = await fetch('/manage/auth-codes/live', {
+                                method: 'GET',
+                                headers: { 'Accept': 'application/json' },
+                                credentials: 'same-origin'
+                            });
+                            const contentType = response.headers.get('Content-Type') || '';
+                            if (!response.ok || !contentType.includes('application/json')) return;
+                            const data = await response.json();
+                            this.rows = Array.isArray(data.rows) ? data.rows : [];
+                        } finally {
+                            this.refreshInFlight = false;
+                        }
+                    }
+                },
+                mounted() {
+                    this.loadUsagePage(this.usagePage);
+                    this.refreshLiveRows();
+                    window.setInterval(() => {
+                        this.refreshLiveRows();
+                        this.loadUsagePage(this.usagePage);
+                    }, refreshMs);
+                    document.addEventListener('keydown', (e) => {
+                        if (e.key === 'Escape') this.closeDetailModal();
+                    });
                 }
-                const data = await response.json();
-                const rows = Array.isArray(data.rows) ? data.rows : [];
-                tableBody.innerHTML = rows.map(buildRowHtml).join('');
-                applyTableFilter();
-            } catch (error) {
-            } finally {
-                refreshInFlight = false;
-                if (scroller) {
-                    scroller.scrollTop = prevScrollTop;
-                }
-            }
+            }).mount('#manageDashApp');
         }
-
-        window.setInterval(refreshLiveRows, refreshMs);
-
-        if (codeStatusFilter) {
-            currentStatusFilter = (codeStatusFilter.value || 'all').toLowerCase();
-            codeStatusFilter.addEventListener('change', function () {
-                currentStatusFilter = (codeStatusFilter.value || 'all').toLowerCase();
-                applyTableFilter();
-            });
-        }
-        if (codeUuidSearch) {
-            currentUuidFilter = codeUuidSearch.value || '';
-            codeUuidSearch.addEventListener('input', function () {
-                currentUuidFilter = codeUuidSearch.value || '';
-                applyTableFilter();
-            });
-        }
-        applyTableFilter();
-        refreshUsagePager();
-        if (usagePrevBtn) {
-            usagePrevBtn.addEventListener('click', function () {
-                if (usagePage > 0) {
-                    loadUsagePage(usagePage - 1);
-                }
-            });
-        }
-        if (usageNextBtn) {
-            usageNextBtn.addEventListener('click', function () {
-                if (usagePage < usageTotalPages - 1) {
-                    loadUsagePage(usagePage + 1);
-                }
-            });
-        }
-        window.setInterval(function () {
-            loadUsagePage(usagePage);
-        }, refreshMs);
-
-        const detailModal = document.getElementById('codeDetailModal');
-        const detailClose = document.getElementById('codeDetailModalClose');
-        function closeDetailModal() {
-            if (detailModal) {
-                detailModal.classList.remove('open');
-            }
-        }
-        document.addEventListener('click', function (e) {
-            const detailBtn = e.target.closest('.btn-details');
-            if (detailBtn) {
-                const lt = document.getElementById('codeDetailLifetime');
-                const cr = document.getElementById('codeDetailCreated');
-                if (lt) {
-                    lt.textContent = detailBtn.getAttribute('data-lifetime') || '0';
-                }
-                if (cr) {
-                    const raw = (detailBtn.getAttribute('data-created') || '').trim();
-                    cr.textContent = raw || '—';
-                }
-                const du = document.getElementById('codeDetailUuid');
-                if (du) {
-                    const raw = (detailBtn.getAttribute('data-uuid') || '').trim();
-                    du.textContent = raw || '—';
-                }
-                const ap = document.getElementById('codeDetailAuthPack');
-                if (ap) {
-                    const raw = (detailBtn.getAttribute('data-authpack') || '').trim();
-                    ap.value = raw || '';
-                }
-                const exId = document.getElementById('codeExtendId');
-                if (exId) {
-                    exId.value = detailBtn.getAttribute('data-id') || '';
-                }
-                if (detailModal) {
-                    detailModal.classList.add('open');
-                }
-                return;
-            }
-            if (e.target === detailModal) {
-                closeDetailModal();
-            }
-        });
-        if (detailClose) {
-            detailClose.addEventListener('click', closeDetailModal);
-        }
-        document.addEventListener('keydown', function (e) {
-            if (e.key === 'Escape') {
-                closeDetailModal();
-            }
-        });
     });
 </script>
 </body>

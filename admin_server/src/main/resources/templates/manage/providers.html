@@ -5,36 +5,59 @@
     <meta name="viewport" content="width=device-width, initial-scale=1"/>
     <title th:text="#{providers.page_title}">AI-Ops</title>
     <style>
-        body { font-family: system-ui, sans-serif; background: #0f1419; color: #e7ecf3; margin: 0; padding: 1.25rem; }
-        a { color: #58a6ff; }
-        header { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: 1.25rem; }
+        :root{
+            --bg:#070913; --panel:rgba(17,23,37,.62); --line:rgba(149,181,255,.24); --text:#e8eeff; --muted:#9baecc;
+            --accent:#6ea8ff; --accent2:#9f7bff;
+        }
+        body {
+            font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            color: var(--text); margin: 0; padding: 1.25rem;
+            background:
+                radial-gradient(80vw 60vh at 12% -10%, rgba(110,168,255,.30), transparent 62%),
+                radial-gradient(75vw 60vh at 88% 110%, rgba(159,123,255,.26), transparent 66%),
+                linear-gradient(140deg, #06080f, #0a1222 45%, #070a16 100%);
+        }
+        body::before{
+            content:""; position:fixed; inset:0; pointer-events:none; opacity:.28;
+            background: repeating-linear-gradient(120deg, rgba(255,255,255,.03) 0 1px, transparent 1px 22px);
+        }
+        a { color: #8dc0ff; }
+        header { position:sticky; top:0; z-index:8; display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: 1.25rem; padding: .6rem .3rem; backdrop-filter: blur(8px); }
         .spacer { flex: 1; }
         .acct { position: relative; margin-left: auto; }
-        .acct-btn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid #3a4354; background: #4f342f; color: #fff; font-weight: 700; cursor: pointer; }
+        .acct-btn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: linear-gradient(130deg,#25324f,#2d2245); color: #fff; font-weight: 700; cursor: pointer; }
         .acct-menu {
             display: none; position: absolute; right: 0; top: 40px; min-width: 210px; z-index: 30;
-            background: #161b22; border: 1px solid #2d3a4f; border-radius: 10px; padding: 0.55rem;
-            box-shadow: 0 8px 24px rgba(0,0,0,0.38);
+            background: rgba(14,19,31,.92); border: 1px solid var(--line); border-radius: 10px; padding: 0.55rem;
+            box-shadow: 0 18px 30px rgba(0,0,0,0.38);
         }
         .acct.open .acct-menu { display: block; }
-        .acct-user { font-size: 0.8rem; color: #8b9bb4; margin: 0.1rem 0 0.45rem; word-break: break-all; }
+        .acct-user { font-size: 0.8rem; color: var(--muted); margin: 0.1rem 0 0.45rem; word-break: break-all; }
         .acct-menu a { display: block; text-decoration: none; padding: 0.42rem 0.5rem; border-radius: 6px; color: #e7ecf3; font-size: 0.83rem; }
-        .acct-menu a:hover { background: #21262d; }
+        .acct-menu a:hover { background: rgba(154,180,255,.14); }
         h1 { font-size: 1.25rem; margin: 0; }
-        .lang { font-size: 0.75rem; color: #8b9bb4; }
+        .lang { font-size: 0.75rem; color: var(--muted); }
         .lang a { margin-right: 0.5rem; }
-        .card { background: #1a2332; border: 1px solid #2d3a4f; border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
+        .card {
+            backdrop-filter: blur(12px);
+            background: linear-gradient(165deg, rgba(18,24,40,.82), rgba(12,18,31,.56));
+            border: 1px solid var(--line); border-radius: 14px; padding: 1rem; margin-bottom: 1rem;
+            box-shadow: 0 24px 52px rgba(6,10,20,.38), inset 0 1px 0 rgba(255,255,255,.04);
+        }
         table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
-        th, td { text-align: left; padding: 0.5rem 0.4rem; border-bottom: 1px solid #2d3a4f; }
-        th { color: #8b9bb4; }
+        th, td { text-align: left; padding: 0.5rem 0.4rem; border-bottom: 1px solid rgba(149,181,255,.2); }
+        th { color: var(--muted); }
         .active { color: #3fb950; }
-        .inactive { color: #8b9bb4; }
-        label { font-size: 0.8rem; color: #8b9bb4; display: block; margin-bottom: 0.2rem; }
-        input[type="text"], input[type="number"], select { width: 100%; max-width: 420px; padding: 0.45rem; border-radius: 6px; border: 1px solid #2d3a4f; background: #0f1419; color: #e7ecf3; box-sizing: border-box; }
+        .inactive { color: var(--muted); }
+        label { font-size: 0.8rem; color: var(--muted); display: block; margin-bottom: 0.2rem; }
+        input[type="text"], input[type="number"], select {
+            width: 100%; max-width: 420px; padding: 0.45rem; border-radius: 10px;
+            border: 1px solid rgba(153,181,255,.26); background: rgba(8,13,24,.74); color: #e7ecf3; box-sizing: border-box;
+        }
         .row { margin-bottom: 0.65rem; }
-        button { padding: 0.4rem 0.75rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.8rem; }
-        .btn-on { background: #238636; color: #fff; }
-        .btn-off { background: #30363d; color: #e7ecf3; }
+        button { padding: 0.4rem 0.75rem; border-radius: 10px; border: none; cursor: pointer; font-size: 0.8rem; }
+        .btn-on { background: linear-gradient(90deg,var(--accent),var(--accent2)); color: #fff; box-shadow:0 8px 18px rgba(90,131,255,.28); }
+        .btn-off { background: rgba(139,155,180,.28); color: #e7ecf3; }
         .btn-del { background: #f85149; color: #fff; }
         .mono { font-family: ui-monospace, monospace; font-size: 0.75rem; }
         form.inline { display: inline; margin-right: 0.35rem; }
@@ -63,6 +86,7 @@
     </div>
 </header>
 
+<div id="providersApp">
 <div class="card">
     <h2 style="margin-top:0;font-size:1rem;" th:text="#{providers.add_title}">Add</h2>
     <form th:action="@{/manage/providers}" method="post">
@@ -80,7 +104,7 @@
         </div>
         <div class="row">
             <label for="baseUrlVendor" th:text="#{providers.label.base}">Base</label>
-            <select id="baseUrlVendor" th:title="#{providers.vendor.title}">
+            <select id="baseUrlVendor" v-model="vendorChoice" th:title="#{providers.vendor.title}">
                 <option value="https://api.openai.com/v1">OpenAI · api.openai.com</option>
                 <option value="https://api.deepseek.com/v1">DeepSeek</option>
                 <option value="https://api.moonshot.cn/v1">Moonshot · Kimi</option>
@@ -100,29 +124,10 @@
                 <option value="https://api.nvidia.com/v1">NVIDIA NIM</option>
                 <option value="__custom__" th:text="#{providers.custom_opt}">Custom</option>
             </select>
-            <input type="text" name="baseUrl" id="baseUrl" value="https://api.openai.com/v1" required
+            <input type="text" name="baseUrl" id="baseUrl" v-model="baseUrl" required
                    th:placeholder="#{providers.ph.custom}" style="margin-top:0.4rem;"/>
             <p style="font-size:0.72rem;color:#8b9bb4;margin:0.35rem 0 0;" th:text="#{providers.base_hint}">hint</p>
         </div>
-        <script th:inline="javascript">
-            (function () {
-                var sel = document.getElementById('baseUrlVendor');
-                var inp = document.getElementById('baseUrl');
-                var detail = /*[[#{providers.ph.custom_detail}]]*/ '';
-                if (!sel || !inp) return;
-                sel.addEventListener('change', function () {
-                    var v = sel.value;
-                    if (v === '__custom__') {
-                        inp.value = '';
-                        inp.placeholder = detail;
-                        inp.focus();
-                    } else {
-                        inp.value = v;
-                        inp.placeholder = /*[[#{providers.ph.custom}]]*/ '';
-                    }
-                });
-            })();
-        </script>
         <div class="row">
             <label for="sortOrder" th:text="#{providers.label.sort}">Sort</label>
             <input type="number" id="sortOrder" name="sortOrder" value="0"/>
@@ -148,20 +153,21 @@
         </tr>
         </thead>
         <tbody>
-        <tr th:each="p : ${providers}">
-            <td th:text="${p.sortOrder}">0</td>
-            <td th:text="${p.name}">—</td>
-            <td class="mono" th:text="${p.model}">—</td>
-            <td class="mono" th:text="${p.baseUrl}">—</td>
-            <td class="mono" th:text="${#strings.length(p.apiKey) > 4 ? '••••' + #strings.substring(p.apiKey, #strings.length(p.apiKey) - 4, #strings.length(p.apiKey)) : '••••'}">••••</td>
-            <td th:classappend="${p.active} ? 'active' : 'inactive'" th:text="${p.active} ? #{providers.state.on} : #{providers.state.off}">—</td>
+        <tr v-for="p in providers" :key="p.id">
+            <td>{{ p.sortOrder }}</td>
+            <td>{{ p.name }}</td>
+            <td class="mono">{{ p.model }}</td>
+            <td class="mono">{{ p.baseUrl }}</td>
+            <td class="mono">{{ maskedKey(p.apiKey) }}</td>
+            <td :class="p.active ? 'active' : 'inactive'">{{ p.active ? texts.stateOn : texts.stateOff }}</td>
             <td>
-                <form class="inline" th:action="@{/manage/providers/{id}/toggle(id=${p.id})}" method="post">
-                    <button type="submit" th:class="${p.active} ? 'btn-off' : 'btn-on'"
-                            th:text="${p.active} ? #{providers.btn.disable} : #{providers.btn.enable}">T</button>
+                <form class="inline" :action="'/manage/providers/' + p.id + '/toggle'" method="post">
+                    <button type="submit" :class="p.active ? 'btn-off' : 'btn-on'">
+                        {{ p.active ? texts.disable : texts.enable }}
+                    </button>
                 </form>
-                <form class="inline" th:action="@{/manage/providers/{id}/delete(id=${p.id})}" method="post"
-                      th:onsubmit="|return confirm([[#{providers.confirm.delete}]])|;">
+                <form class="inline" :action="'/manage/providers/' + p.id + '/delete'" method="post"
+                      :onsubmit="'return confirm(`' + texts.confirmDelete + '`)'">
                     <button type="submit" class="btn-del" th:text="#{providers.btn.delete}">Del</button>
                 </form>
             </td>
@@ -169,6 +175,21 @@
         </tbody>
     </table>
 </div>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script th:inline="javascript">
+    window.providersConfig = {
+        providers: /*[[${providersRows}]]*/ [],
+        customDetail: /*[[#{providers.ph.custom_detail}]]*/ '',
+        customPlaceholder: /*[[#{providers.ph.custom}]]*/ '',
+        texts: {
+            stateOn: /*[[#{providers.state.on}]]*/ 'On',
+            stateOff: /*[[#{providers.state.off}]]*/ 'Off',
+            enable: /*[[#{providers.btn.enable}]]*/ 'Enable',
+            disable: /*[[#{providers.btn.disable}]]*/ 'Disable',
+            confirmDelete: /*[[#{providers.confirm.delete}]]*/ 'Delete this route?'
+        }
+    };
+</script>
 <script>
     (function () {
         const acctWrap = document.getElementById('acctMenu');
@@ -184,6 +205,39 @@
             }
         });
     })();
+    (function () {
+        const root = document.getElementById('providersApp');
+        if (!root || !window.Vue) return;
+        const cfg = window.providersConfig || {};
+        window.Vue.createApp({
+            data() {
+                return {
+                    providers: Array.isArray(cfg.providers) ? cfg.providers : [],
+                    vendorChoice: 'https://api.openai.com/v1',
+                    baseUrl: 'https://api.openai.com/v1',
+                    texts: cfg.texts || {}
+                };
+            },
+            methods: {
+                maskedKey(v) {
+                    const x = String(v || '').trim();
+                    if (!x) return '••••';
+                    if (x.length <= 4) return '••••';
+                    return '••••' + x.slice(-4);
+                }
+            },
+            watch: {
+                vendorChoice(v) {
+                    if (v === '__custom__') {
+                        this.baseUrl = '';
+                        return;
+                    }
+                    this.baseUrl = v || '';
+                }
+            }
+        }).mount('#providersApp');
+    })();
 </script>
+</div>
 </body>
 </html>

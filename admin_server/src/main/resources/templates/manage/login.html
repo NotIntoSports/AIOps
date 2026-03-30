@@ -5,17 +5,48 @@
     <meta name="viewport" content="width=device-width, initial-scale=1"/>
     <title th:text="#{login.title}">AI-Ops</title>
     <style>
-        body { font-family: system-ui, sans-serif; background: #0f1419; color: #e7ecf3; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
-        .card { background: #1a2332; padding: 2rem; border-radius: 12px; width: 100%; max-width: 380px; border: 1px solid #2d3a4f; }
-        h1 { font-size: 1.2rem; margin: 0 0 1rem; }
-        .lang { font-size: 0.75rem; margin-bottom: 0.75rem; color: #8b9bb4; }
-        .lang a { color: #58a6ff; margin-right: 0.5rem; }
-        label { display: block; font-size: 0.85rem; color: #8b9bb4; margin-bottom: 0.35rem; }
-        input[type="password"], input[type="text"] { width: 100%; padding: 0.55rem; border-radius: 6px; border: 1px solid #2d3a4f; background: #0f1419; color: #e7ecf3; box-sizing: border-box; }
-        .field { margin-bottom: 0.85rem; }
-        button { margin-top: 0.5rem; width: 100%; padding: 0.6rem; background: #3d8bfd; color: #fff; border: none; border-radius: 6px; font-weight: 600; cursor: pointer; }
-        .err { color: #f85149; font-size: 0.85rem; margin-top: 0.75rem; }
-        .hint { font-size: 0.75rem; color: #8b9bb4; margin-top: 1rem; line-height: 1.4; }
+        :root{
+            --bg:#070913; --panel:rgba(17,23,37,.62); --line:rgba(149,181,255,.24); --text:#e8eeff; --muted:#9baecc;
+            --accent:#6ea8ff; --accent2:#9f7bff; --danger:#ff6b8a;
+        }
+        *{box-sizing:border-box}
+        body{
+            font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            color:var(--text); display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; overflow:hidden;
+            background:
+                radial-gradient(80vw 60vh at 12% -10%, rgba(110,168,255,.30), transparent 62%),
+                radial-gradient(75vw 60vh at 88% 110%, rgba(159,123,255,.26), transparent 66%),
+                linear-gradient(140deg, #06080f, #0a1222 45%, #070a16 100%);
+        }
+        body::before{
+            content:""; position:fixed; inset:0; pointer-events:none; opacity:.35;
+            background: repeating-linear-gradient(120deg, rgba(255,255,255,.03) 0 1px, transparent 1px 22px);
+        }
+        .card{
+            backdrop-filter: blur(14px);
+            background: linear-gradient(165deg, rgba(18,24,40,.82), rgba(12,18,31,.56));
+            padding:2rem; border-radius:18px; width:100%; max-width:420px;
+            border:1px solid var(--line);
+            box-shadow: 0 28px 64px rgba(6,10,20,.55), inset 0 1px 0 rgba(255,255,255,.06);
+        }
+        h1{font-size:1.28rem;margin:0 0 1rem;letter-spacing:.2px}
+        .lang{font-size:.76rem;margin-bottom:.85rem;color:var(--muted)}
+        .lang a{color:#9fd1ff;margin-right:.55rem}
+        label{display:block;font-size:.83rem;color:var(--muted);margin-bottom:.36rem}
+        input[type="password"], input[type="text"]{
+            width:100%; padding:.62rem .68rem; border-radius:10px; border:1px solid rgba(153,181,255,.26);
+            background:rgba(8,13,24,.74); color:var(--text);
+            outline:none; transition:border-color .18s, box-shadow .18s;
+        }
+        input:focus{border-color:rgba(136,190,255,.7); box-shadow:0 0 0 3px rgba(110,168,255,.16)}
+        .field{margin-bottom:.88rem}
+        button{
+            margin-top:.56rem; width:100%; padding:.64rem; border:none; border-radius:11px; font-weight:650; cursor:pointer; color:#f6f9ff;
+            background: linear-gradient(90deg, var(--accent), var(--accent2));
+            box-shadow:0 12px 28px rgba(90,131,255,.38);
+        }
+        .err{color:var(--danger);font-size:.85rem;margin-top:.78rem}
+        .hint{font-size:.75rem;color:var(--muted);margin-top:1rem;line-height:1.42}
     </style>
 </head>
 <body>

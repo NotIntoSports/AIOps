@@ -175,6 +175,29 @@ public class ManageConsoleController {
         return "redirect:/manage";
     }
 
+    @PostMapping("/manage/auth-codes/default-validity")
+    public String setDefaultValidity(
+            @RequestParam("value") Integer value,
+            @RequestParam("unit") String unit
+    ) {
+        int v = value != null ? value : 0;
+        if (v <= 0) {
+            return "redirect:/manage";
+        }
+        int maxH = Math.max(1, aiOpsProperties.getAuthCode().getMaxValidityHours());
+        int hours;
+        String u = unit != null ? unit.trim().toLowerCase() : "hours";
+        if ("days".equals(u)) {
+            hours = v * 24;
+        } else {
+            // >24h must use day unit.
+            hours = Math.min(v, 24);
+        }
+        hours = Math.min(Math.max(1, hours), Math.min(maxH, 24 * 7));
+        aiOpsProperties.getAuthCode().setDefaultValidityHours(hours);
+        return "redirect:/manage";
+    }
+
     @PostMapping("/manage/auth-codes/{id}/revoke")
     public String revoke(@PathVariable Long id) {
         authCodeRepository.findById(id).ifPresent(ac -> {
@@ -262,7 +285,21 @@ public class ManageConsoleController {
 
     @GetMapping("/manage/providers")
     public String providers(jakarta.servlet.http.HttpSession session, Model model) {
-        model.addAttribute("providers", aiProviderRepository.findAll());
+        List<AiProvider> providerList = aiProviderRepository.findAll();
+        model.addAttribute("providers", providerList);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (AiProvider p : providerList) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("id", p.getId());
+            r.put("name", p.getName());
+            r.put("model", p.getModel());
+            r.put("baseUrl", p.getBaseUrl());
+            r.put("sortOrder", p.getSortOrder());
+            r.put("active", p.isActive());
+            r.put("apiKey", p.getApiKey());
+            rows.add(r);
+        }
+        model.addAttribute("providersRows", rows);
         Object mu = session.getAttribute("MANAGE_USER");
         model.addAttribute("manageUser", mu == null ? "" : String.valueOf(mu));
         return "manage/providers";

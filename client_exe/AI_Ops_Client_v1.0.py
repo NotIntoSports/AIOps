@@ -128,6 +128,9 @@ def _ssh_execute_impl(
     password: str = "",
     stream_cb: Callable[[str], None] | None = None,
     abort_event: threading.Event | None = None,
+    max_exec_sec: int = 3600,
+    stall_warn_sec: int = 45,
+    heartbeat_sec: int = 12,
 ) -> str:
     global _ACTIVE_SSH_CLIENT, _ACTIVE_SSH_STDIN_QUEUE
     if paramiko is None:
@@ -156,11 +159,29 @@ def _ssh_execute_impl(
         _stdin, stdout, stderr = client.exec_command(command, get_pty=use_pty)
         if stream_cb is not None:
             out_chunks: list[str] = []
+            monitor_notes: list[str] = []
             ch = stdout.channel
+            started_at = time.time()
+            last_output_at = started_at
+            next_heartbeat_at = started_at + max(5, int(heartbeat_sec))
+            next_stall_at = started_at + max(20, int(stall_warn_sec))
             while not ch.exit_status_ready():
+                now = time.time()
                 if abort_event and abort_event.is_set():
                     stream_cb("\n[aborted]\n")
                     return "[ssh] aborted (user interrupt)"
+                if now - started_at > max(30, int(max_exec_sec)):
+                    msg = (
+                        f"\n[monitor] exec timeout reached ({int(max_exec_sec)}s). "
+                        "Closing SSH channel as possible stall.\n"
+                    )
+                    stream_cb(msg)
+                    monitor_notes.append(msg.strip())
+                    try:
+                        ch.close()
+                    except Exception:
+                        pass
+                    return "[ssh] aborted (timeout)"
                 if _stdin_q is not None:
                     _drain_ssh_stdin_to_channel(ch, _stdin_q)
                 if ch.recv_ready():
@@ -169,7 +190,25 @@ def _ssh_execute_impl(
                         text = data.decode(errors="replace")
                         out_chunks.append(text)
                         stream_cb(text)
+                        last_output_at = now
+                        next_stall_at = now + max(20, int(stall_warn_sec))
                 else:
+                    if now >= next_heartbeat_at:
+                        idle = int(max(0, now - last_output_at))
+                        elapsed = int(max(0, now - started_at))
+                        hb = f"\n[monitor] running... elapsed={elapsed}s, last_output={idle}s ago\n"
+                        stream_cb(hb)
+                        monitor_notes.append(hb.strip())
+                        next_heartbeat_at = now + max(5, int(heartbeat_sec))
+                    if now >= next_stall_at:
+                        idle = int(max(0, now - last_output_at))
+                        warn = (
+                            f"\n[monitor] no output for {idle}s; task may be slow or waiting "
+                            "(build/dependency/sudo/lock/network). Consider diagnostics.\n"
+                        )
+                        stream_cb(warn)
+                        monitor_notes.append(warn.strip())
+                        next_stall_at = now + max(20, int(stall_warn_sec))
                     time.sleep(0.03)
             if _stdin_q is not None:
                 _drain_ssh_stdin_to_channel(ch, _stdin_q)
@@ -182,6 +221,8 @@ def _ssh_execute_impl(
             exit_code = ch.recv_exit_status()
             out = "".join(out_chunks).strip()
             err = ""
+            if monitor_notes:
+                err = "\n".join(monitor_notes[-12:])
         else:
             out_b = stdout.read()
             err_b = stderr.read()
@@ -2647,6 +2688,9 @@ class AiOpsClientApp:
                             str(args.get("password", "") or ""),
                             stream_cb=lambda t: self._uiq.put(("ssh_stream", t)),
                             abort_event=self._chat_abort,
+                            max_exec_sec=int(args.get("max_exec_sec", 3600) or 3600),
+                            stall_warn_sec=int(args.get("stall_warn_sec", 45) or 45),
+                            heartbeat_sec=int(args.get("heartbeat_sec", 12) or 12),
                         )
                         h0 = str(args.get("host", "")).strip()
                         u0 = str(args.get("username", "")).strip()

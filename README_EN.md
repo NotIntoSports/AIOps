@@ -2,6 +2,8 @@
 
 > Java control plane · Python desktop execution · Upstream AI API keys stay on the server only
 
+**Gitee repository**: https://gitee.com/lixia741wtc/aiops
+
 ## Background
 
 This repo implements an **AI-assisted ops** split architecture: **admin_server** (Java / Spring Boot) handles licensing, token accounting, multi-provider LLM relay, and artifact distribution; **client_exe** (Python / Tkinter) performs screenshots, chat, and tool calls (SSH, local runtime bundles) over HTTPS.**The desktop client never embeds upstream AI API keys**, limiting secret sprawl.
@@ -48,7 +50,7 @@ flowchart LR
 
 ### Requirements
 
-- **Backend**: JDK 17+, Maven 3.8+
+- **Backend**: **JDK 25** (`<java.version>25</java.version>` in `admin_server/pom.xml`), Maven 3.8+
 - **Client**: Python 3.10+ (Windows recommended for the GUI)
 
 ### 1. Run the Java server
@@ -63,6 +65,10 @@ mvn spring-boot:run
 
 Open **http://localhost:3002**; SQLite file **`aiops.db`** is created in the process working directory.
 
+If Maven fails with **release version 25** / **unsupported class file version**, your **`JAVA_HOME`** is not **JDK 25**. Install JDK 25 and re-run Maven (`admin_server/pom.xml` targets Java 25 with **Spring Boot 3.5.x**).
+
+If **`mvn compile`** on **JDK 25** fails with missing **Lombok** getters/builders, ensure **`maven-compiler-plugin`** declares **`annotationProcessorPaths`** for **lombok 1.18.38** in `admin_server/pom.xml`, and Maven uses that JDK.
+
 ### 2. Configure AI providers (keys stay in the DB)
 
 1. Open **`http://localhost:3002/manage/login`** (use **`?lang=en`** or **`?lang=zh_CN`**).
@@ -76,7 +82,7 @@ Open **http://localhost:3002**; SQLite file **`aiops.db`** is created in the pro
 3. After login, **server assets** for that license are **fetched from the server** and merged into the cluster list; adding/removing rows **syncs metadata** to **`/api/assets`** (passwords stay local). The **auth pack row is hidden** after login; a top status bar shows this PC IP, current **License UUID** (one-click copy), **lifetime token usage**, **used/quota**, and **time remaining before expiry**.
 4. The client now remembers the last successful auth pack locally and auto-signs in after restart; use **Switch auth** to clear it and manually enter a new one. Auth-pack/session persistence now uses local **encrypted SQLite (`.aiops/state.db`)** with one-time migration that removes legacy plaintext files.
 5. Cluster rows: **checkbox**, **TCP/SSH probe**, **green/red** lamp; chat batch execution uses **enabled + online** hosts only.
-6. **Manage console**: license list auto-refreshes with status filter (**All / Active only / Revoked only**) plus **UUID keyword search**, and preserves filters after refresh; **Details** shows **lifetime token consumption**, **created time**, **UUID**; a new **Model usage** card shows only used models, paginated and sorted by tokens descending (default top 4), plus total tokens used. The selected validity hours in “Generate auth code” also becomes the next default value, and extend-form hour/day fields allow `0` so “+1 day only” is valid. **Ops console** requires **online** status.
+6. **Manage console**: license list auto-refreshes with status filter (**All / Active only / Revoked only**) plus **UUID keyword search**, and preserves filters after refresh; **Details** shows **lifetime token consumption**, **created time**, **UUID**; **Model usage** shows only used models with token-desc pagination (default top 4) and total tokens. Core interactions are now **Vue3-driven** (`/manage` auth generation area, usage pagination, live rows, details modal, and `/manage/providers` provider list/vendor endpoint linkage). **`/manage/login`**, **`/manage`**, and **`/manage/providers`** use a **dark glassmorphism** admin theme (gradient backdrop, neon-accent primary actions; visually aligned with the Kling app family). Default validity supports a dedicated **Set as default** button with strict rules: hour unit only `1-24`, values over 24 must use day unit, and default validity is capped at **7 days (168h)**. **Ops console** requires **online** status.
 
 ### 4. Dual-control console
 

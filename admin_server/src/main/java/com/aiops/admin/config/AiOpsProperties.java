@@ -27,8 +27,8 @@ public class AiOpsProperties {
     public static class AuthCodePolicy {
         /** 管理端生成表单默认有效时长（小时） */
         private int defaultValidityHours = 6;
-        /** 手动可选最长时间（小时），最大 24 */
-        private int maxValidityHours = 24;
+        /** 手动可选最长时间（小时），默认最大 7 天（168 小时） */
+        private int maxValidityHours = 168;
     }
 
     @Data
