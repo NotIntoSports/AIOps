@@ -94,6 +94,25 @@ mvn spring-boot:run
 
 若在 **JDK 25** 下 **`mvn compile`** 出现大量 **找不到 getXxx / builder** 等 **Lombok** 生成代码错误，请确认 `admin_server/pom.xml` 中已配置 **`maven-compiler-plugin`** 与 **`annotationProcessorPaths`**（**lombok 1.18.38**），且本机 Maven 使用该 JDK。
 
+#### Docker 运行管理端（可选）
+
+在**仓库根目录**（与 `docker-compose.yml` 同级）执行，需本机已安装 **Docker** 与 **Docker Compose**：
+
+```bash
+export ADMIN_PASS=your-console-password
+# 可选：对外的控端 HTTPS 基址（无尾斜杠），供授权码与客户端访问
+# export AIOPS_PUBLIC_BASE_URL=https://api.example.com
+docker compose up -d --build
+```
+
+浏览器访问 **http://localhost:3002**（或改映射：`ADMIN_PORT=8080 docker compose up -d`）。**`ADMIN_USER`**、**`AIOPS_PUBLIC_BASE_URL`**、**`JAVA_OPTS`** 等可通过环境变量传入（见 `docker-compose.yml`）。
+
+数据：**`aiops.db`** 与 **`runtime-repo`** 在容器内目录 **`/app/data`**，由命名卷 **`aiops_admin_data`** 持久化，删除容器通常不丢库。
+
+仅构建镜像：`docker build -t aiops-admin -f admin_server/Dockerfile admin_server`
+
+> 若启用 **管理端 JVM 内 Playwright（WAN 截图等）**，Debian/Ubuntu 系镜像可能需额外安装 Chromium 系统依赖；当前镜像以满足常规 REST/聊天/中继为主，WAN 浏览器能力请按报错自行 `apt` 或定制镜像层。
+
 ### 2. 配置 AI 厂商 API Key（仅服务端）
 
 1. 浏览器打开 **`http://localhost:3002/manage/login`**（可带 **`?lang=en`** 或 **`?lang=zh_CN`** 选语言）
@@ -129,8 +148,9 @@ mvn spring-boot:run
 
 ```
 AIOps/
-├── admin_server/       # Spring Boot 控端、JPA、SQLite、Thymeleaf、WebSocket 双控中继、/api/sys 运行时下发
+├── admin_server/       # Spring Boot 控端、JPA、SQLite、Thymeleaf、WebSocket 双控中继、/api/sys 运行时下发（含 Dockerfile）
 ├── client_exe/         # Tkinter 客户端、runtime_env、local_vault、server_assets_api（资产同步）、cleaner
+├── docker-compose.yml  # 管理端容器编排（构建 admin_server）
 ├── README.md
 ├── README_EN.md        # 英文说明
 └── DEVELOPMENT_LOG.md  # 技术档案（供开发与 AI 维护）

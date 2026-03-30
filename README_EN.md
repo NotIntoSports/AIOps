@@ -69,6 +69,25 @@ If Maven fails with **release version 25** / **unsupported class file version**,
 
 If **`mvn compile`** on **JDK 25** fails with missing **Lombok** getters/builders, ensure **`maven-compiler-plugin`** declares **`annotationProcessorPaths`** for **lombok 1.18.38** in `admin_server/pom.xml`, and Maven uses that JDK.
 
+#### Docker (optional)
+
+From the **repo root** (next to `docker-compose.yml`), with Docker Engine + Compose installed:
+
+```bash
+export ADMIN_PASS=your-console-password
+# Optional: public control-plane base URL for auth packs / clients (no trailing slash)
+# export AIOPS_PUBLIC_BASE_URL=https://api.example.com
+docker compose up -d --build
+```
+
+Open **http://localhost:3002** (or set **`ADMIN_PORT`** to remap the host port). **`ADMIN_USER`**, **`AIOPS_PUBLIC_BASE_URL`**, **`JAVA_OPTS`**, etc. can be passed via env vars (see `docker-compose.yml`).
+
+The **`aiops.db`** SQLite file and **`runtime-repo`** files live under **`/app/data`** in the container, backed by the **`aiops_admin_data`** named volume.
+
+Build image only: `docker build -t aiops-admin -f admin_server/Dockerfile admin_server`
+
+> Server-side **Playwright (WAN screenshot)** may need extra OS/browser dependencies on top of this JRE image; extend the image if you rely on that path.
+
 ### 2. Configure AI providers (keys stay in the DB)
 
 1. Open **`http://localhost:3002/manage/login`** (use **`?lang=en`** or **`?lang=zh_CN`**).
@@ -109,8 +128,9 @@ See the **`pyinstaller`** comment at the top of **`AI_Ops_Client_v1.0.py`** for 
 
 ```
 aiops/
-├── admin_server/     # Spring Boot, JPA, SQLite, Thymeleaf, WebSocket ops relay
+├── admin_server/     # Spring Boot, JPA, SQLite, Thymeleaf, WebSocket ops relay (+ Dockerfile)
 ├── client_exe/       # Tkinter client, runtime_env, local_vault, server_assets_api, cleaner
+├── docker-compose.yml
 ├── README.md         # Chinese
 ├── README_EN.md      # English
 └── DEVELOPMENT_LOG.md

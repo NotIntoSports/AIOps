@@ -152,6 +152,7 @@
 - 嵌入基址：未配置 **`AIOPS_PUBLIC_BASE_URL`** 时按 **本机局域网 IPv4 + 端口** 自动生成（**`PublicBaseUrlService`** / **`LocalIpv4Address`**）。
 - **2026-03-30（wcy）**：完整按文件说明见下方 **「2026-03-30 变更归档」**；**.gitignore** 排除管理端 `*.log` 与 **`client_exe/.aiops/`**。
 - **2026-03-31**：管理台 **`login` / `index` / `providers`** 模板统一切至暗色玻璃风视觉；**`admin_server/pom.xml`** 固定 **Spring Boot 3.5.6**、**JDK 25**、**Lombok 注解处理器路径**；**`ManageConsoleController.providers`** 单次查库 **`providersRows`** 供 Vue 渲染；**README / README_EN / 本文档** 补充 Gitee 地址、JDK25+Lombok 编译提示、**`max-validity-hours`** 文档与 UI 说明。
+- **管理端 Docker**：根目录 **`docker-compose.yml`** 编排 **`admin_server/Dockerfile`**（多阶段 **Maven + JDK25** 构建，**eclipse-temurin:25-jre-noble** 运行；**tini** 作 PID1）；数据卷挂载 **`/app/data`**（SQLite + `runtime-repo`）；环境变量与 **`README`** 快速开始中的 Docker 小节一致。
 
 ---
 
