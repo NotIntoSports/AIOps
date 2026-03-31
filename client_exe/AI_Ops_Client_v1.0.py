@@ -1,7 +1,7 @@
 # PyInstaller 单文件打包（勿在源码中写入任何云端 API Key）:
 # pyinstaller --onefile --noconsole --name "AI_Ops_Pro_v2.2" --collect-all fastmcp ^
 #   --hidden-import runtime_env --hidden-import local_vault --hidden-import server_assets_api --hidden-import cryptography ^
-#   --hidden-import ui_i18n --hidden-import windnd --hidden-import playwright.sync_api --hidden-import websocket ^
+#   --hidden-import ui_i18n --hidden-import client_file_log --hidden-import windnd --hidden-import playwright.sync_api --hidden-import websocket ^
 #   --hidden-import websocket_client --add-data "cleaner.py;." AI_Ops_Client_v1.0.py
 # Linux/macOS 将 --add-data "cleaner.py:." 分隔符改为冒号
 """
@@ -29,6 +29,7 @@ from typing import Any, Callable, Tuple
 import requests
 from PIL import Image, ImageGrab
 
+import client_file_log as cfl
 import local_vault as lv
 import runtime_env as ren
 import server_assets_api as sa
@@ -50,6 +51,11 @@ SESSION_STATE_VERSION = 2
 # 上游 /v1/chat 请求体常见上限约 6MiB（如 6291456）；预留余量做客户端侧压缩
 _CHAT_BODY_BUDGET_BYTES = 5_200_000
 _STALL_SLOW_SECONDS = 30.0
+
+# 与常见「最大输入 ~252K / 上下文 ~256K」规格对齐的默认 token 预算（粗算，非精确 tokenizer）
+_CONTEXT_TOKEN_BUDGET_DEFAULT = 252_000
+_CONTEXT_AUTO_TRIM_TRIGGER_RATIO = 0.86
+_CONTEXT_AUTO_TRIM_TARGET_RATIO = 0.72
 
 
 def _estimate_v1_chat_json_size(messages: list[dict[str, Any]], license_id: str, mac: str) -> int:
@@ -146,6 +152,58 @@ def _drop_oldest_turn_after_system(messages: list[dict[str, Any]]) -> bool:
         del messages[i]
         return True
     return False
+
+
+def _drop_oldest_chat_turn(messages: list[dict[str, Any]]) -> bool:
+    """仅针对 chat_messages（无前置 system）：丢弃最早一轮。"""
+    if not messages:
+        return False
+    role = messages[0].get("role")
+    if role == "user":
+        del messages[0]
+        return True
+    if role == "assistant":
+        del messages[0]
+        while messages and messages[0].get("role") == "tool":
+            del messages[0]
+        return True
+    if role == "tool":
+        del messages[0]
+        return True
+    return False
+
+
+def _message_payload_utf8_bytes(m: dict[str, Any]) -> int:
+    n = 0
+    c = m.get("content")
+    if isinstance(c, str):
+        n += len(c.encode("utf-8"))
+    elif isinstance(c, list):
+        for p in c:
+            if not isinstance(p, dict):
+                continue
+            if p.get("type") == "text":
+                n += len(str(p.get("text", "")).encode("utf-8"))
+            elif p.get("type") == "image_url":
+                u = p.get("image_url")
+                if isinstance(u, dict):
+                    n += len(str(u.get("url", "")).encode("utf-8"))
+    tcs = m.get("tool_calls")
+    if tcs:
+        try:
+            n += len(json.dumps(tcs, ensure_ascii=False).encode("utf-8"))
+        except Exception:
+            n += 400
+    return n
+
+
+def rough_token_estimate_from_messages(messages: list[dict[str, Any]]) -> int:
+    """UTF-8 字节 / 2.5 ≈ token 粗算（中英混合偏保守，用于进度环与自动裁剪阈值）。"""
+    total_b = 0
+    for m in messages:
+        if isinstance(m, dict):
+            total_b += _message_payload_utf8_bytes(m)
+    return max(1, int(total_b / 2.5))
 
 
 # 对话工具链中正在执行的 SSH，用于「中断」时强制 close 以跳出 sudo 等阻塞
@@ -971,6 +1029,10 @@ class AiOpsClientApp:
         self._session_license_id = ""
         self._uiq: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.chat_messages: list[dict[str, Any]] = []
+        self._context_token_budget: int = _CONTEXT_TOKEN_BUDGET_DEFAULT
+        self._ctx_last_shown_rough: int = -1
+        self._ctx_last_pct: float = -1.0
+        self._ctx_hover_win: Any = None
         self._token_balance: int = 0
         self._license_used_tokens: int = 0
         self._license_total_quota: int = 0
@@ -1086,6 +1148,13 @@ class AiOpsClientApp:
         self.chat_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
         self.chat_entry.bind("<Return>", self._on_chat_entry_return)
         self.chat_entry.bind("<KP_Enter>", self._on_chat_entry_return)
+        ctx_box = ttk.Frame(chat_row)
+        ctx_box.pack(side=tk.LEFT, padx=(0, 6))
+        tk = self._tk
+        self._ctx_canvas = tk.Canvas(ctx_box, width=50, height=50, highlightthickness=0, bg="#e8e8e8")
+        self._ctx_canvas.pack()
+        self._ctx_canvas.bind("<Enter>", self._on_context_ring_enter)
+        self._ctx_canvas.bind("<Leave>", self._on_context_ring_leave)
         self._btn_send = ttk.Button(chat_row, command=self._on_send_chat)
         self._btn_send.pack(side=tk.LEFT, padx=(0, 4))
         self._btn_attach_files = ttk.Button(chat_row, command=self._on_attach_chat_files)
@@ -1202,6 +1271,16 @@ class AiOpsClientApp:
         self._setup_file_drop()
         self._set_chat_busy_ui(False)
         self._bootstrap_saved_auth_pack()
+        try:
+            cfl.get_logger().info(
+                "GUI initialized version=%s os=%s mac=%s log=%s",
+                CLIENT_VERSION,
+                platform.platform(),
+                self.mac,
+                cfl.log_file_path(),
+            )
+        except Exception:
+            pass
 
     @staticmethod
     def _saved_auth_pack_path() -> Any:
@@ -1334,6 +1413,13 @@ class AiOpsClientApp:
         lid = (license_id or self._session_license_id or "").strip()
         if not lid:
             return
+        # Tk 控件只能在主线程访问；对话工作线程里若直接 log.get 可能死锁或「未响应」
+        if threading.current_thread() is not threading.main_thread():
+            try:
+                self._uiq.put(("persist_state", lid))
+            except Exception:
+                pass
+            return
         try:
             log_text = self.log.get("1.0", "end-1c")
         except Exception:
@@ -1434,6 +1520,7 @@ class AiOpsClientApp:
                 pass
         self._refresh_cluster_mcp_cache()
         self._refresh_cluster_summary_line()
+        self._refresh_context_meter(force=True)
 
     def _refresh_mcp_panel(self) -> None:
         if not getattr(self, "_mcp_url_entry", None):
@@ -2006,6 +2093,9 @@ class AiOpsClientApp:
             self._btn_mcp_copy.configure(text=self._tr("mcp.panel.copy"))
             self._lbl_mcp_hint.configure(text=self._tr("mcp.panel.desc"))
             self._refresh_mcp_panel()
+        self._refresh_context_meter(force=True)
+        if not self._pending_chat_images:
+            self._rebuild_chat_thumbnails()
 
     def _refresh_cluster_mcp_cache(self) -> None:
         self._mcp_cluster_selection_cache = list(self._rows_for_ssh_batch())
@@ -2178,6 +2268,13 @@ class AiOpsClientApp:
 
     def _on_cluster_add(self) -> None:
         alias = self.cluster_alias_var.get().strip() or "node"
+        used_aliases = {str(r.get("alias", "")).strip().casefold() for r in self._cluster_rows}
+        if alias.casefold() in used_aliases:
+            base = alias
+            idx = 2
+            while f"{base}{idx}".casefold() in used_aliases:
+                idx += 1
+            alias = f"{base}{idx}"
         host = self.cluster_host_var.get().strip()
         if not host:
             self._append_log(self._tr("cluster.warn.host"), True)
@@ -2214,6 +2311,11 @@ class AiOpsClientApp:
         self._queue_asset_create(row)
         self._refresh_cluster_summary_line()
         self._persist_session_state()
+        self.cluster_alias_var.set("node")
+        self.cluster_host_var.set("")
+        self.cluster_port_var.set("22")
+        self.cluster_user_var.set("root")
+        self.cluster_pass_var.set("")
 
     def _merge_assets_from_server(self, assets: list[Any]) -> None:
         """从控端合并服务器资产（与授权码绑定）；密码仍只在本地 vault。"""
@@ -2342,6 +2444,15 @@ class AiOpsClientApp:
         for w in self._chat_thumb_inner.winfo_children():
             w.destroy()
         self._chat_thumb_photo_refs.clear()
+        if not self._pending_chat_images:
+            # 无子控件时 ttk 内层高度会塌成 0，整段预览像「消失」；保留占位提示
+            self._ttk.Label(
+                self._chat_thumb_inner,
+                text=self._tr("chat.attachments.hint_empty"),
+                foreground="#777777",
+                wraplength=880,
+            ).pack(anchor=self._tk.W, padx=4, pady=(0, 6))
+            return
         from PIL import ImageTk
 
         for i, im in enumerate(self._pending_chat_images):
@@ -2365,9 +2476,7 @@ class AiOpsClientApp:
 
     def _clear_chat_thumbnails(self) -> None:
         self._pending_chat_images.clear()
-        for w in self._chat_thumb_inner.winfo_children():
-            w.destroy()
-        self._chat_thumb_photo_refs.clear()
+        self._rebuild_chat_thumbnails()
         gc.collect()
 
     def _append_log(self, text: str, kind: str | bool = "info") -> None:
@@ -2387,6 +2496,18 @@ class AiOpsClientApp:
             tag = "error"
         self.log.insert(self._tk.END, text + "\n", (tag,))
         self.log.see(self._tk.END)
+
+    def _tool_output_for_log_widget(self, tool_name: str, out: str) -> str:
+        """主线程写入运维日志用：避免 web_verify 等超大输出卡死 ScrolledText。"""
+        o = out or ""
+        if tool_name == "web_verify" and len(o) > 800 and not o.startswith("[web_verify]"):
+            return self._tr("chat.log.web_verify_omit", n=len(o))
+        max_ui = 24000
+        if len(o) > max_ui:
+            h = max_ui // 2
+            omitted = len(o) - max_ui
+            return o[:h] + "\n" + self._tr("chat.log.tool_ui_omitted_chars", omitted=omitted) + "\n" + o[-h:]
+        return o
 
     def _set_cluster_status_tooltip(self, widget: Any, text: str) -> None:
         tk = self._tk
@@ -2504,6 +2625,10 @@ class AiOpsClientApp:
         try:
             base, license_id = decode_auth_pack(packed, self._ui_locale)
         except Exception as e:
+            try:
+                cfl.get_logger().warning("auth pack decode failed: %s", e)
+            except Exception:
+                pass
             self._append_log(self._tr("msg.auth_parse", err=e), True)
             return
 
@@ -2518,6 +2643,10 @@ class AiOpsClientApp:
 
             ok, title, details, manifest = ren.run_preflight(base, log_fn, prog_fn)
             if not ok:
+                try:
+                    cfl.get_logger().warning("preflight failed title=%r details=%s", title, details)
+                except Exception:
+                    pass
                 self._uiq.put(("preflight_fail", title, details))
                 return
             self._uiq.put(("runtime_manifest", manifest))
@@ -2553,8 +2682,20 @@ class AiOpsClientApp:
                     )
                 else:
                     msg = data.get("message", r.text or "失败")
+                    try:
+                        cfl.get_logger().warning(
+                            "auth http failed status=%s message=%s",
+                            r.status_code,
+                            (data.get("message") if isinstance(data, dict) else None) or r.text[:500],
+                        )
+                    except Exception:
+                        pass
                     self._uiq.put(("auth_fail_after_preflight", msg))
             except Exception as e:
+                try:
+                    cfl.get_logger().exception("auth request error after preflight")
+                except Exception:
+                    pass
                 self._uiq.put(("auth_fail_after_preflight", str(e)))
 
         threading.Thread(target=work, daemon=True).start()
@@ -2651,6 +2792,9 @@ class AiOpsClientApp:
             self._append_log(self._tr("msg.invalid_session"), True)
             return
 
+        self._maybe_auto_trim_local_context()
+        self._refresh_context_meter(force=True)
+
         def work() -> None:
             self._chat_abort.clear()
             self._uiq.put(("chat_state", True))
@@ -2703,8 +2847,8 @@ class AiOpsClientApp:
                 break
         return msgs, True
 
-    def _messages_for_chat_api(self) -> list[dict[str, Any]]:
-        """在发往控端 /v1/chat 的消息前注入本机集群摘要（不含密码），否则模型看不到界面配置。"""
+    def _chat_system_prefix_list(self) -> list[dict[str, Any]]:
+        """与 _messages_for_chat_api 一致的两条 system，便于本地粗算 token 与自动裁剪。"""
         rows: list[str] = []
         for r in self._cluster_rows:
             try:
@@ -2720,7 +2864,128 @@ class AiOpsClientApp:
         else:
             ctx = self._tr("chat.context.cluster.empty")
         verify = self._tr("chat.context.verify")
-        prefix = [{"role": "system", "content": ctx}, {"role": "system", "content": verify}]
+        return [{"role": "system", "content": ctx}, {"role": "system", "content": verify}]
+
+    def _maybe_auto_trim_local_context(self) -> None:
+        """超过触发比例时丢弃最早轮次至目标比例以内（仅改 self.chat_messages，不经由队列）。"""
+        budget = max(1, int(self._context_token_budget))
+        trigger = budget * _CONTEXT_AUTO_TRIM_TRIGGER_RATIO
+        target = budget * _CONTEXT_AUTO_TRIM_TARGET_RATIO
+        prefix = self._chat_system_prefix_list()
+        rough = rough_token_estimate_from_messages(prefix + self.chat_messages)
+        if rough <= trigger:
+            return
+        drops = 0
+        while rough > target:
+            if not self.chat_messages:
+                break
+            if not _drop_oldest_chat_turn(self.chat_messages):
+                break
+            drops += 1
+            prefix = self._chat_system_prefix_list()
+            rough = rough_token_estimate_from_messages(prefix + self.chat_messages)
+        if drops > 0:
+            try:
+                self._uiq.put(("log", self._tr("chat.context.auto_trimmed"), "info"))
+            except Exception:
+                pass
+
+    def _refresh_context_meter(self, force: bool = False) -> None:
+        """在发送栏旁绘制上下文用量环（粗算 tokens / 预算）。"""
+        cv = getattr(self, "_ctx_canvas", None)
+        if cv is None:
+            return
+        try:
+            prefix = self._chat_system_prefix_list()
+            rough = rough_token_estimate_from_messages(prefix + self.chat_messages)
+        except Exception:
+            rough = 1
+        budget = max(1, int(self._context_token_budget))
+        pct = min(100.0, 100.0 * float(rough) / float(budget))
+        if (
+            not force
+            and self._ctx_last_shown_rough == rough
+            and abs(self._ctx_last_pct - pct) < 0.02
+        ):
+            return
+        self._ctx_last_shown_rough = rough
+        self._ctx_last_pct = pct
+        cv.delete("all")
+        cx, cy, ro = 25, 25, 20
+        cv.create_arc(
+            cx - ro,
+            cy - ro,
+            cx + ro,
+            cy + ro,
+            start=-90,
+            extent=359.9,
+            outline="#c8c8c8",
+            width=6,
+            style="arc",
+        )
+        extent = min(359.9, 3.6 * pct)
+        color = "#2e7d32" if pct < 60.0 else ("#f9a825" if pct < 86.0 else "#c62828")
+        if extent > 0.5:
+            cv.create_arc(
+                cx - ro,
+                cy - ro,
+                cx + ro,
+                cy + ro,
+                start=-90,
+                extent=extent,
+                outline=color,
+                width=6,
+                style="arc",
+            )
+        cv.create_text(cx, cy, text=f"{pct:.1f}%", font=("Segoe UI", 8, "bold"), fill="#222222")
+
+    def _on_context_ring_enter(self, event: Any) -> None:
+        self._on_context_ring_leave(None)
+        self._refresh_context_meter(force=True)
+        tip = uil.t(
+            self._ui_locale,
+            "chat.context.meter_tip",
+            pct=float(self._ctx_last_pct),
+            rough=int(self._ctx_last_shown_rough),
+            budget=int(self._context_token_budget),
+        )
+        win = self._tk.Toplevel(self.root)
+        win.wm_overrideredirect(True)
+        try:
+            win.attributes("-topmost", True)
+        except Exception:
+            pass
+        fr = self._tk.Frame(win, borderwidth=1, relief="solid", bg="#f5f5f5")
+        fr.pack(fill="both", expand=True)
+        lbl = self._tk.Label(
+            fr,
+            text=tip,
+            justify="left",
+            bg="#f5f5f5",
+            fg="#111111",
+            font=("Segoe UI", 9),
+            padx=10,
+            pady=8,
+        )
+        lbl.pack()
+        win.update_idletasks()
+        x = int(event.x_root) + 12
+        y = int(event.y_root) + 12
+        win.geometry(f"+{x}+{y}")
+        self._ctx_hover_win = win
+
+    def _on_context_ring_leave(self, _evt: Any) -> None:
+        w = getattr(self, "_ctx_hover_win", None)
+        if w is not None:
+            try:
+                w.destroy()
+            except Exception:
+                pass
+            self._ctx_hover_win = None
+
+    def _messages_for_chat_api(self) -> list[dict[str, Any]]:
+        """在发往控端 /v1/chat 的消息前注入本机集群摘要（不含密码），否则模型看不到界面配置。"""
+        prefix = self._chat_system_prefix_list()
         full = prefix + self.chat_messages
         compact, trimmed = self._compact_messages_for_upstream(full)
         if trimmed and not getattr(self, "_context_trim_warned", False):
@@ -2770,6 +3035,7 @@ class AiOpsClientApp:
                 if self._chat_abort.is_set():
                     self._uiq.put(("log", self._tr("msg.chat_aborted"), "error"))
                     return
+                self._maybe_auto_trim_local_context()
                 try:
                     t_req0 = time.monotonic()
                     r = requests.post(
@@ -2783,6 +3049,10 @@ class AiOpsClientApp:
                     )
                     elapsed = time.monotonic() - t_req0
                 except Exception as e:
+                    try:
+                        cfl.get_logger().exception("chat POST /v1/chat network error")
+                    except Exception:
+                        pass
                     self._uiq.put(("log", uil.t(self._ui_locale, "net.err", err=e), "error"))
                     return
                 if self._chat_abort.is_set():
@@ -2792,15 +3062,34 @@ class AiOpsClientApp:
                 if slow:
                     self._uiq.put(("log", self._tr("chat.stall.wait_hint", secs=int(elapsed)), "stall"))
                 if r.status_code == 403:
-                    self._uiq.put(("die", "对话 403"))
+                    try:
+                        cfl.get_logger().error("chat HTTP 403")
+                    except Exception:
+                        pass
+                    self._uiq.put(("log", "对话 403（上游拒绝）。客户端保持运行，请检查授权/额度后重试。", "error"))
                     return
+                if r.status_code != 200:
+                    try:
+                        cfl.get_logger().error(
+                            "chat HTTP %s body_prefix=%s", r.status_code, (r.text or "")[:800]
+                        )
+                    except Exception:
+                        pass
                 try:
                     data = r.json()
                 except Exception:
+                    try:
+                        cfl.get_logger().error("chat response not JSON prefix=%s", (r.text or "")[:800])
+                    except Exception:
+                        pass
                     self._uiq.put(("log", r.text[:500], "error"))
                     return
                 if not data.get("ok"):
                     msg = data.get("message", "chat 失败")
+                    try:
+                        cfl.get_logger().error("chat api ok=false message=%s", msg)
+                    except Exception:
+                        pass
                     if msg in ("revoked", "quota_exhausted"):
                         self._uiq.put(("die", msg))
                     else:
@@ -2980,7 +3269,9 @@ class AiOpsClientApp:
                         self._append_ops_md(name, args, out)
                     else:
                         out = f"unknown tool: {name}"
-                    self._uiq.put(("log", f"[tool {name}] {out}", "tool"))
+                    self._uiq.put(
+                        ("log", f"[tool {name}] {self._tool_output_for_log_widget(name, out)}", "tool")
+                    )
                     self.chat_messages.append({"role": "tool", "tool_call_id": tid, "content": out})
                 if slow:
                     self.chat_messages.append(
@@ -3031,6 +3322,10 @@ class AiOpsClientApp:
                     self._uiq.put(("tokens", int(data["tokenBalance"])))
                 self._uiq.put(("log", data.get("content", ""), "assistant"))
             except Exception as e:
+                try:
+                    cfl.get_logger().exception("vision POST failed")
+                except Exception:
+                    pass
                 self._uiq.put(("log", uil.t(self._ui_locale, "vision.err", err=e), "error"))
 
         threading.Thread(target=work, daemon=True).start()
@@ -3071,6 +3366,10 @@ class AiOpsClientApp:
             pass
 
     def _force_exit(self, reason: str) -> None:
+        try:
+            cfl.get_logger().error("force_exit reason=%s", reason)
+        except Exception:
+            pass
         self._persist_session_state()
         self._stop_ops_ws()
         self._stop_hb.set()
@@ -3118,6 +3417,10 @@ class AiOpsClientApp:
                         pass
                     self._refresh_connection_info()
                 elif kind == "lock":
+                    try:
+                        cfl.get_logger().warning("lock UI: %s", str(rest[0]) if rest else "")
+                    except Exception:
+                        pass
                     self._lock_ui(str(rest[0]) if rest else self._tr("lock.title"))
                 elif kind == "die":
                     self._force_exit(str(rest[0]) if rest else "terminated")
@@ -3141,6 +3444,10 @@ class AiOpsClientApp:
                     self._runtime_manifest = rest[0] if rest else {}
                 elif kind == "auth_fail_after_preflight":
                     self._close_preflight_window()
+                    try:
+                        cfl.get_logger().error("auth failed after preflight: %s", str(rest[0]) if rest else "")
+                    except Exception:
+                        pass
                     self._append_log(
                         self._tr("msg.auth_fail_title") + ": " + (str(rest[0]) if rest else ""),
                         True,
@@ -3177,11 +3484,19 @@ class AiOpsClientApp:
                         self._ssh_term.see(self._tk.END)
                 elif kind == "chat_state":
                     self._set_chat_busy_ui(bool(rest[0]) if rest else False)
+                elif kind == "persist_state":
+                    plid = str(rest[0]).strip() if rest else ""
+                    if plid:
+                        self._persist_session_state(plid)
                 elif kind == "auth_ok":
                     self._close_preflight_window()
                     d = rest[0]
                     self._session_base = str(d.get("base", ""))
                     self._session_license_id = str(d.get("licenseId", ""))
+                    try:
+                        cfl.get_logger().info("login ok base_url=%s", self._session_base)
+                    except Exception:
+                        pass
                     self.logged_in = True
                     self._token_balance = int(d.get("balance", 0))
                     self._license_used_tokens = int(d.get("usedTokens", 0))
@@ -3206,10 +3521,16 @@ class AiOpsClientApp:
                         self._start_pull_server_assets()
         except queue.Empty:
             pass
+        if not getattr(self, "_chat_ui_busy", False):
+            self._refresh_context_meter()
         self.root.after(120, self._poll_ui)
 
     def _on_close(self) -> None:
         global _MCP_APP_INSTANCE
+        try:
+            cfl.get_logger().info("client shutdown (user closed window)")
+        except Exception:
+            pass
         if _MCP_APP_INSTANCE is self:
             _MCP_APP_INSTANCE = None
         self._persist_session_state()
@@ -3244,11 +3565,13 @@ def compare_semver(client: str, server_min: str) -> int:
 
 if __name__ == "__main__":
     if os.environ.get("AIOPS_MCP_STDIO") == "1":
+        cfl.setup_client_logging(f"{CLIENT_VERSION}-mcp-stdio")
         if mcp is None:
             sys.stderr.write("FastMCP 不可用，无法以 MCP 模式启动。\n")
             sys.exit(1)
         mcp.run()
     else:
+        cfl.setup_client_logging(CLIENT_VERSION)
         try:
             lv.expire_if_stale_on_startup()
         except Exception:

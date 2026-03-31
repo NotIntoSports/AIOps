@@ -70,6 +70,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "log.title": "运维日志",
         "chat.send": "发送对话",
         "chat.attachments": "对话图片预览（气泡；Ctrl+V；发送后清空并回收内存）",
+        "chat.attachments.hint_empty": "（暂无附图；点击下面输入框后 Ctrl+V 粘贴截图，或拖入图片到此区域）",
         "chat.log.images": " [附 {n} 张图]",
         "chat.context.cluster": (
             "【客户端已配置集群 SSH（本消息不含密码；密码保存在本机，调用 ssh_execute / exec_ssh_batch 时由客户端自动注入）】\n"
@@ -93,6 +94,17 @@ STRINGS: dict[str, dict[str, str]] = {
         "chat.context.trimmed": (
             "【体积优化】发往服务器的对话 JSON 已超过安全阈值，已自动压缩：去掉历史消息中的附图、缩短较早的工具输出与长文本，必要时丢弃最早对话轮次，以降低触发上游「单请求约 6MB」限制的风险。"
         ),
+        "chat.context.auto_trimmed": (
+            "【上下文】本地对话（含 system 前缀粗算）已超过阈值，已自动丢弃部分最早消息以接近目标占用；模型与上游仍有各自长度限制。"
+        ),
+        "chat.context.meter_tip": (
+            "上下文用量约 {pct:.1f}%\n粗算 tokens：约 {rough:,} / {budget:,}（含集群与运维约定 system 前缀）\n"
+            "超过约 86% 时会自动丢弃最早对话轮次至约 72%。"
+        ),
+        "chat.log.web_verify_omit": (
+            "已截取页面 PNG（base64 约 {n} 字符），完整内容已记入对话；界面日志此处省略"
+        ),
+        "chat.log.tool_ui_omitted_chars": "…[界面日志省略 {omitted} 字符]…",
         "chat.stall.wait_hint": "【耗时提示】本轮等待模型约 {secs} 秒；若经常很慢可能是推理或网络原因，将向模型追加自检提示并再走一轮。",
         "chat.stall.user_followup": (
             "（客户端自动提示）上一轮模型或上游耗时超过 {secs} 秒。请你判断：① 仍属可接受的慢推理；② 可能卡死、命令不合适或应先优化策略（超时、分步、换镜像源等）。"
@@ -109,6 +121,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "cluster.warn.title": "集群",
         "cluster.warn.host": "请填写主机地址",
         "cluster.warn.port": "端口无效",
+        "cluster.warn.alias_dup": "别名已存在，请使用唯一别名",
         "cluster.probe.tcp_fail": "无法连接 {host}:{port}（端口未开放、防火墙或路由不可达）",
         "cluster.probe.no_paramiko": "未安装 paramiko，无法进行 SSH 认证检测（pip install paramiko）",
         "cluster.probe.no_password_online": "端口已通，但未保存密码；仅检测 TCP，未验证 SSH 账户",
@@ -220,6 +233,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "log.title": "Ops log",
         "chat.send": "Send",
         "chat.attachments": "Chat image bubbles (Ctrl+V; cleared after send + GC)",
+        "chat.attachments.hint_empty": "(No images yet; focus the chat box and Ctrl+V, or drag images here.)",
         "chat.log.images": " [{n} image(s)]",
         "chat.context.cluster": (
             "[Cluster SSH configured in this client (no passwords here; stored locally; ssh_execute/exec_ssh_batch inject secrets)]\n"
@@ -243,6 +257,17 @@ STRINGS: dict[str, dict[str, str]] = {
         "chat.context.trimmed": (
             "[Size guard] Outbound chat JSON exceeded a safe limit; trimmed historical images, shortened older tool/text output, and may drop oldest turns to reduce ~6MB upstream request errors."
         ),
+        "chat.context.auto_trimmed": (
+            "[Context] Local history (incl. system prefix, rough estimate) passed the threshold; oldest messages were dropped toward the target. Model/upstream limits still apply."
+        ),
+        "chat.context.meter_tip": (
+            "Context ~{pct:.1f}%\nRough tokens: ~{rough:,} / {budget:,} (incl. cluster + ops system prefix)\n"
+            "Above ~86% we auto-drop oldest turns toward ~72%."
+        ),
+        "chat.log.web_verify_omit": (
+            "Page PNG captured (base64 ~{n} chars); full payload stays in chat; omitted in this log view"
+        ),
+        "chat.log.tool_ui_omitted_chars": "…[{omitted} chars omitted from log view]…",
         "chat.stall.wait_hint": "[Latency] Model round-trip ~{secs}s; if this is common it may be slow reasoning or network—a self-check prompt will be injected for the next round.",
         "chat.stall.user_followup": (
             "(Client auto-prompt) The last model/upstream step took over {secs}s. Decide: (1) acceptable slowness; (2) stuck / bad command / needs better strategy (timeouts, phases, mirrors). "
@@ -259,6 +284,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "cluster.warn.title": "Cluster",
         "cluster.warn.host": "Enter host address",
         "cluster.warn.port": "Invalid port",
+        "cluster.warn.alias_dup": "Alias already exists. Use a unique alias",
         "cluster.probe.tcp_fail": "Cannot reach {host}:{port} (closed port, firewall, or no route)",
         "cluster.probe.no_paramiko": "paramiko not installed; cannot verify SSH (pip install paramiko)",
         "cluster.probe.no_password_online": "Port open; no saved password — TCP only, SSH not verified",
