@@ -1,0 +1,182 @@
+/* 管理台壳层：参考 Kling 系产品，主导航固定在左侧 */
+body.has-manage-shell {
+    margin: 0;
+    padding: 0;
+    min-height: 100vh;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: #e8eeff;
+    background:
+        radial-gradient(80vw 60vh at 12% -10%, rgba(110,168,255,.30), transparent 62%),
+        radial-gradient(75vw 60vh at 88% 110%, rgba(159,123,255,.26), transparent 66%),
+        linear-gradient(140deg, #06080f, #0a1222 45%, #070a16 100%);
+}
+
+body.has-manage-shell::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    opacity: .28;
+    z-index: -1;
+    background: repeating-linear-gradient(120deg, rgba(255,255,255,.03) 0 1px, transparent 1px 22px);
+}
+
+.manage-layout {
+    display: flex;
+    min-height: 100vh;
+    align-items: stretch;
+}
+
+.manage-sidebar {
+    width: 228px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    background: linear-gradient(195deg, rgba(14,18,32,.95), rgba(7,10,18,.88));
+    border-right: 1px solid rgba(149,181,255,.22);
+    backdrop-filter: blur(16px);
+    padding: 1rem 0.7rem;
+    box-shadow: 4px 0 32px rgba(4,8,16,.35);
+    z-index: 24;
+}
+
+.sb-logo {
+    font-weight: 800;
+    font-size: 1.05rem;
+    letter-spacing: .06em;
+    padding: 0.4rem 0.55rem 1.1rem;
+    background: linear-gradient(100deg, #9fd0ff, #c9b6ff);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+}
+
+.sb-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    flex: 1;
+}
+
+.sb-item {
+    display: block;
+    padding: 0.58rem 0.8rem;
+    border-radius: 12px;
+    color: #c5d4f0;
+    text-decoration: none;
+    font-size: 0.88rem;
+    font-weight: 500;
+    border: 1px solid transparent;
+    transition: background .16s ease, border-color .16s ease, color .16s ease;
+}
+
+.sb-item:hover {
+    background: rgba(110,168,255,.14);
+    color: #fff;
+}
+
+.sb-item.is-active {
+    background: linear-gradient(95deg, rgba(110,168,255,.22), rgba(159,123,255,.16));
+    border-color: rgba(149,181,255,.4);
+    color: #fff;
+    box-shadow: 0 6px 20px rgba(80,120,220,.12);
+}
+
+.sb-bottom {
+    margin-top: auto;
+    padding-top: 1rem;
+    border-top: 1px solid rgba(149,181,255,.16);
+}
+
+.sb-lang {
+    font-size: 0.72rem;
+    color: #9baecc;
+    margin-bottom: 0.55rem;
+}
+
+.sb-lang a {
+    margin-right: 0.5rem;
+    color: #8dc0ff;
+    text-decoration: none;
+}
+
+.sb-lang a:hover {
+    text-decoration: underline;
+}
+
+.manage-main {
+    flex: 1;
+    min-width: 0;
+    padding: 1.15rem 1.35rem 2.25rem;
+    box-sizing: border-box;
+}
+
+.manage-main-head {
+    margin-bottom: 1.1rem;
+}
+
+.manage-main-head h1 {
+    font-size: 1.28rem;
+    margin: 0;
+    font-weight: 600;
+    color: #e8eeff;
+}
+
+/* 侧栏内账号菜单向上展开 */
+.manage-sidebar .acct {
+    position: relative;
+}
+
+.manage-sidebar .acct-btn {
+    width: 100%;
+    height: auto;
+    border-radius: 10px;
+    padding: 0.45rem 0.65rem;
+    text-align: left;
+    border: 1px solid rgba(149,181,255,.28);
+    background: linear-gradient(130deg, #25324f, #2d2245);
+    color: #fff;
+    font-weight: 700;
+    cursor: pointer;
+    font-size: 0.85rem;
+}
+
+.manage-sidebar .acct-menu {
+    display: none;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    margin-bottom: 6px;
+    min-width: unset;
+    top: auto;
+    background: rgba(14,19,31,.96);
+    border: 1px solid rgba(149,181,255,.28);
+    border-radius: 10px;
+    padding: 0.55rem;
+    box-shadow: 0 -8px 28px rgba(0,0,0,0.42);
+}
+
+.manage-sidebar .acct.open .acct-menu {
+    display: block;
+}
+
+.manage-sidebar .acct-user {
+    font-size: 0.78rem;
+    color: #9baecc;
+    margin: 0.1rem 0 0.4rem;
+    word-break: break-all;
+}
+
+.manage-sidebar .acct-menu a {
+    display: block;
+    text-decoration: none;
+    padding: 0.42rem 0.5rem;
+    border-radius: 6px;
+    color: #e7ecf3;
+    font-size: 0.82rem;
+}
+
+.manage-sidebar .acct-menu a:hover {
+    background: rgba(154,180,255,.14);
+}

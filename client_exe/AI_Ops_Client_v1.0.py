@@ -47,6 +47,107 @@ except ImportError:
 CLIENT_VERSION = "2.2"
 SESSION_STATE_VERSION = 2
 
+# 上游 /v1/chat 请求体常见上限约 6MiB（如 6291456）；预留余量做客户端侧压缩
+_CHAT_BODY_BUDGET_BYTES = 5_200_000
+_STALL_SLOW_SECONDS = 30.0
+
+
+def _estimate_v1_chat_json_size(messages: list[dict[str, Any]], license_id: str, mac: str) -> int:
+    try:
+        payload = {"licenseId": license_id, "mac": mac, "messages": messages}
+        return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    except Exception:
+        return 10**9
+
+
+def _deep_copy_json(obj: Any) -> Any:
+    try:
+        return json.loads(json.dumps(obj, ensure_ascii=False))
+    except Exception:
+        return obj
+
+
+def _strip_historical_images_for_api(messages: list[dict[str, Any]]) -> None:
+    """保留最近一条 user 多模态中的图片，更早轮次中的图改为占位文本，显著减小 JSON。"""
+    user_idx = [i for i, m in enumerate(messages) if m.get("role") == "user"]
+    if len(user_idx) < 1:
+        return
+    for ui in user_idx[:-1]:
+        m = messages[ui]
+        c = m.get("content")
+        if not isinstance(c, list):
+            continue
+        new_parts: list[dict[str, Any]] = []
+        changed = False
+        for p in c:
+            if not isinstance(p, dict):
+                continue
+            if p.get("type") == "image_url":
+                new_parts.append({"type": "text", "text": "[historical image omitted for request size]"})
+                changed = True
+            else:
+                new_parts.append(p)
+        if changed:
+            m["content"] = new_parts
+
+
+def _shorten_oldest_large_tool(messages: list[dict[str, Any]], max_len: int) -> bool:
+    for m in messages:
+        if m.get("role") != "tool":
+            continue
+        c = m.get("content")
+        if not isinstance(c, str) or len(c) <= max_len:
+            continue
+        head = max_len // 2
+        tail = max_len - head
+        m["content"] = (
+            c[:head] + f"\n…[truncated {len(c) - max_len} chars from tool output]…\n" + c[-tail:]
+        )
+        return True
+    return False
+
+
+def _shorten_old_text_messages(messages: list[dict[str, Any]], keep_last: int, cap: int) -> bool:
+    candidates = [
+        i
+        for i, m in enumerate(messages)
+        if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)
+    ]
+    if len(candidates) <= keep_last:
+        return False
+    did = False
+    for idx in candidates[:-keep_last]:
+        m = messages[idx]
+        t = m.get("content")
+        if isinstance(t, str) and len(t) > cap:
+            half = cap // 2
+            m["content"] = t[:half] + "\n…[truncated]\n" + t[-half:]
+            did = True
+    return did
+
+
+def _drop_oldest_turn_after_system(messages: list[dict[str, Any]]) -> bool:
+    """删掉两条 system 之后最早的一轮（user / assistant[+tool_calls] / tool*）。"""
+    if len(messages) <= 2:
+        return False
+    i = 2
+    if i >= len(messages):
+        return False
+    role = messages[i].get("role")
+    if role == "user":
+        del messages[i]
+        return True
+    if role == "assistant":
+        del messages[i]
+        while i < len(messages) and messages[i].get("role") == "tool":
+            del messages[i]
+        return True
+    if role == "tool":
+        del messages[i]
+        return True
+    return False
+
+
 # 对话工具链中正在执行的 SSH，用于「中断」时强制 close 以跳出 sudo 等阻塞
 _ACTIVE_SSH_CLIENT: Any = None
 # 流式 SSH（PTY）时 GUI 将按键写入此队列，工作线程写入 channel.stdin
@@ -959,8 +1060,14 @@ class AiOpsClientApp:
         self._lf_log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.log = scrolledtext.ScrolledText(self._lf_log, height=22, wrap=tk.WORD, font=("Consolas", 10))
         self.log.pack(fill=tk.BOTH, expand=True)
+        self.log.tag_configure("error", foreground="#c62828")
         self.log.tag_configure("red", foreground="#c62828")
         self.log.tag_configure("normal", foreground="#1a1a1a")
+        self.log.tag_configure("info", foreground="#424242")
+        self.log.tag_configure("user", foreground="#1565c0")
+        self.log.tag_configure("assistant", foreground="#2e7d32")
+        self.log.tag_configure("tool", foreground="#6a1b9a")
+        self.log.tag_configure("stall", foreground="#e65100")
 
         self._lf_chat_thumbs = ttk.LabelFrame(main, padding=4)
         self._lf_chat_thumbs.pack(fill=tk.X, pady=(6, 0))
@@ -1599,7 +1706,7 @@ class AiOpsClientApp:
             def work() -> None:
                 out = _sftp_put_impl(host, port, user, pw, local_path, rpath)
                 self._uiq.put(("ssh_stream", "\n\n>>> SFTP " + local_path + " -> " + rpath + "\n" + out + "\n"))
-                self._uiq.put(("log", out, False))
+                self._uiq.put(("log", out, "info"))
 
             threading.Thread(target=work, daemon=True).start()
 
@@ -1820,9 +1927,9 @@ class AiOpsClientApp:
             try:
                 mcp.run(transport="sse", host=bind_host, port=port, show_banner=False)
             except OSError as e:
-                uiq.put(("log", uil.t(loc, "mcp.sse.fail_bind", err=str(e), url=url), True))
+                uiq.put(("log", uil.t(loc, "mcp.sse.fail_bind", err=str(e), url=url), "error"))
             except Exception as e:
-                uiq.put(("log", uil.t(loc, "mcp.sse.fail", err=str(e)), True))
+                uiq.put(("log", uil.t(loc, "mcp.sse.fail", err=str(e)), "error"))
 
         threading.Thread(target=runner, daemon=True, name="aiops-mcp-sse").start()
         self.root.after(80, self._refresh_mcp_panel)
@@ -2054,7 +2161,7 @@ class AiOpsClientApp:
                     (
                         "log",
                         uil.t(loc, "cluster.log.auth_bad", alias=alias, host=host, port=port, user=user),
-                        True,
+                        "error",
                     )
                 )
             elif not ok:
@@ -2062,7 +2169,7 @@ class AiOpsClientApp:
                     (
                         "log",
                         uil.t(loc, "cluster.log.probe_fail", alias=alias, host=host, port=port, detail=tip),
-                        True,
+                        "error",
                     )
                 )
             uiq.put(("cluster_row_status", rid, ok, tip))
@@ -2263,8 +2370,21 @@ class AiOpsClientApp:
         self._chat_thumb_photo_refs.clear()
         gc.collect()
 
-    def _append_log(self, text: str, force_red: bool = False) -> None:
-        tag = "red" if force_red or self._is_stderr_line(text) else "normal"
+    def _append_log(self, text: str, kind: str | bool = "info") -> None:
+        if kind is True:
+            tag: str = "error"
+        elif kind is False:
+            tag = "info"
+        elif isinstance(kind, str):
+            tag = kind if kind in ("error", "user", "assistant", "tool", "info", "stall", "normal", "red") else "info"
+        else:
+            tag = "info"
+        if tag == "red":
+            tag = "error"
+        if tag == "normal":
+            tag = "info"
+        if tag == "info" and self._is_stderr_line(text):
+            tag = "error"
         self.log.insert(self._tk.END, text + "\n", (tag,))
         self.log.see(self._tk.END)
 
@@ -2343,9 +2463,9 @@ class AiOpsClientApp:
             try:
                 im = ImageGrab.grab(all_screens=True)
                 self._uiq.put(("preview", im))
-                self._uiq.put(("log", uil.t(loc, "log.screen_ok")))
+                self._uiq.put(("log", uil.t(loc, "log.screen_ok"), "info"))
             except Exception as e:
-                self._uiq.put(("log", uil.t(loc, "log.screen_fail", err=e)))
+                self._uiq.put(("log", uil.t(loc, "log.screen_fail", err=e), "error"))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -2523,7 +2643,7 @@ class AiOpsClientApp:
         log_line = "> " + text if text else "> "
         if pending_imgs:
             log_line += self._tr("chat.log.images", n=len(pending_imgs))
-        self._append_log(log_line)
+        self._append_log(log_line, "user")
 
         base = self._session_base
         lid = self._session_license_id
@@ -2536,7 +2656,7 @@ class AiOpsClientApp:
             self._uiq.put(("chat_state", True))
             if not self._chat_busy.acquire(blocking=False):
                 self._uiq.put(("chat_state", False))
-                self._uiq.put(("log", uil.t(self._ui_locale, "msg.chat_busy"), True))
+                self._uiq.put(("log", uil.t(self._ui_locale, "msg.chat_busy"), "error"))
                 return
             try:
                 self._run_chat_tool_loop(text, pending_imgs, base, lid)
@@ -2545,6 +2665,43 @@ class AiOpsClientApp:
                 self._uiq.put(("chat_state", False))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _compact_messages_for_upstream(self, full: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+        """将即将 POST 的 messages 压到约 5.2MB 以下，避免上游 6MB 级 400；不修改 self.chat_messages 原列表。"""
+        lic = (self._session_license_id or "").strip() or "."
+        mac = str(self.mac or "")
+        raw = _deep_copy_json(full)
+        if not isinstance(raw, list):
+            return list(full), False
+        msgs: list[dict[str, Any]] = raw
+        if _estimate_v1_chat_json_size(msgs, lic, mac) <= _CHAT_BODY_BUDGET_BYTES:
+            return msgs, False
+        for _ in range(96):
+            _strip_historical_images_for_api(msgs)
+            if _estimate_v1_chat_json_size(msgs, lic, mac) <= _CHAT_BODY_BUDGET_BYTES:
+                return msgs, True
+            if _shorten_oldest_large_tool(msgs, 14_000):
+                continue
+            if _shorten_old_text_messages(msgs, keep_last=10, cap=8000):
+                continue
+            if _shorten_oldest_large_tool(msgs, 4000):
+                continue
+            if _drop_oldest_turn_after_system(msgs):
+                continue
+            if _shorten_old_text_messages(msgs, keep_last=4, cap=4000):
+                continue
+            hammered = False
+            for m in msgs:
+                if m.get("role") != "tool":
+                    continue
+                c = m.get("content")
+                if isinstance(c, str) and len(c) > 900:
+                    m["content"] = c[:900] + "\n…[hard truncated for size]"
+                    hammered = True
+                    break
+            if not hammered:
+                break
+        return msgs, True
 
     def _messages_for_chat_api(self) -> list[dict[str, Any]]:
         """在发往控端 /v1/chat 的消息前注入本机集群摘要（不含密码），否则模型看不到界面配置。"""
@@ -2563,7 +2720,16 @@ class AiOpsClientApp:
         else:
             ctx = self._tr("chat.context.cluster.empty")
         verify = self._tr("chat.context.verify")
-        return [{"role": "system", "content": ctx}, {"role": "system", "content": verify}] + self.chat_messages
+        prefix = [{"role": "system", "content": ctx}, {"role": "system", "content": verify}]
+        full = prefix + self.chat_messages
+        compact, trimmed = self._compact_messages_for_upstream(full)
+        if trimmed and not getattr(self, "_context_trim_warned", False):
+            self._context_trim_warned = True
+            try:
+                self._uiq.put(("log", self._tr("chat.context.trimmed"), "info"))
+            except Exception:
+                pass
+        return compact
 
     def _append_ops_md(self, tool_name: str, args: dict[str, Any], out: str) -> None:
         try:
@@ -2586,6 +2752,7 @@ class AiOpsClientApp:
 
     def _run_chat_tool_loop(self, user_text: str, pending_images: list[Image.Image], base: str, license_id: str) -> None:
         try:
+            self._context_trim_warned = False
             if pending_images:
                 parts: list[dict[str, Any]] = []
                 if user_text:
@@ -2598,12 +2765,13 @@ class AiOpsClientApp:
                 self.chat_messages.append({"role": "user", "content": parts})
             else:
                 self.chat_messages.append({"role": "user", "content": user_text})
-            max_rounds = 8
+            max_rounds = 12
             for _ in range(max_rounds):
                 if self._chat_abort.is_set():
-                    self._uiq.put(("log", self._tr("msg.chat_aborted"), True))
+                    self._uiq.put(("log", self._tr("msg.chat_aborted"), "error"))
                     return
                 try:
+                    t_req0 = time.monotonic()
                     r = requests.post(
                         f"{base}/v1/chat",
                         json={
@@ -2613,36 +2781,46 @@ class AiOpsClientApp:
                         },
                         timeout=120,
                     )
+                    elapsed = time.monotonic() - t_req0
                 except Exception as e:
-                    self._uiq.put(("log", uil.t(self._ui_locale, "net.err", err=e), True))
+                    self._uiq.put(("log", uil.t(self._ui_locale, "net.err", err=e), "error"))
                     return
                 if self._chat_abort.is_set():
-                    self._uiq.put(("log", self._tr("msg.chat_aborted"), True))
+                    self._uiq.put(("log", self._tr("msg.chat_aborted"), "error"))
                     return
+                slow = elapsed >= _STALL_SLOW_SECONDS
+                if slow:
+                    self._uiq.put(("log", self._tr("chat.stall.wait_hint", secs=int(elapsed)), "stall"))
                 if r.status_code == 403:
                     self._uiq.put(("die", "对话 403"))
                     return
                 try:
                     data = r.json()
                 except Exception:
-                    self._uiq.put(("log", r.text[:500], True))
+                    self._uiq.put(("log", r.text[:500], "error"))
                     return
                 if not data.get("ok"):
                     msg = data.get("message", "chat 失败")
                     if msg in ("revoked", "quota_exhausted"):
                         self._uiq.put(("die", msg))
                     else:
-                        self._uiq.put(("log", msg, True))
+                        self._uiq.put(("log", msg, "error"))
                     return
                 if "tokenBalance" in data:
                     self._uiq.put(("tokens", int(data["tokenBalance"])))
                 content = (data.get("content") or "").strip()
                 tool_calls = data.get("toolCalls") or []
                 if content:
-                    self._uiq.put(("log", content))
+                    self._uiq.put(("log", content, "assistant"))
                 if not tool_calls:
                     if content:
                         self.chat_messages.append({"role": "assistant", "content": content})
+                    # 仅当确有模型文本回复时追加「慢响应自检」，避免空回复导致死循环
+                    if slow and content:
+                        self.chat_messages.append(
+                            {"role": "user", "content": self._tr("chat.stall.user_followup", secs=int(elapsed))}
+                        )
+                        continue
                     break
                 oai_tools = []
                 for tc in tool_calls:
@@ -2661,7 +2839,7 @@ class AiOpsClientApp:
                 self.chat_messages.append(asst)
                 for tc in tool_calls:
                     if self._chat_abort.is_set():
-                        self._uiq.put(("log", self._tr("msg.chat_aborted"), True))
+                        self._uiq.put(("log", self._tr("msg.chat_aborted"), "error"))
                         return
                     tid = tc.get("id") or ""
                     name = tc.get("name") or ""
@@ -2714,7 +2892,7 @@ class AiOpsClientApp:
                             str(args.get("command_line", "")),
                             base,
                             man,
-                            lambda s: self._uiq.put(("log", s)),
+                            lambda s: self._uiq.put(("log", s, "tool")),
                             lambda d, tt: self._uiq.put(("preflight_progress", d, tt)),
                         )
                         self._append_ops_md(name, args, out)
@@ -2728,7 +2906,9 @@ class AiOpsClientApp:
                             pkgs = []
                         with_pw = bool(args.get("install_playwright_chromium", False))
                         timeout_sec = int(args.get("timeout_sec", 1800) or 1800)
-                        self._uiq.put(("log", f"[tool {name}] installing client deps: packages={pkgs}, playwright={with_pw}"))
+                        self._uiq.put(
+                            ("log", f"[tool {name}] installing client deps: packages={pkgs}, playwright={with_pw}", "tool")
+                        )
                         out = _install_client_dependencies_impl(pkgs, with_pw, timeout_sec)
                         self._append_ops_md(name, args, out)
                     elif name == "exec_ssh_batch":
@@ -2800,8 +2980,12 @@ class AiOpsClientApp:
                         self._append_ops_md(name, args, out)
                     else:
                         out = f"unknown tool: {name}"
-                    self._uiq.put(("log", f"[tool {name}] {out}"))
+                    self._uiq.put(("log", f"[tool {name}] {out}", "tool"))
                     self.chat_messages.append({"role": "tool", "tool_call_id": tid, "content": out})
+                if slow:
+                    self.chat_messages.append(
+                        {"role": "user", "content": self._tr("chat.stall.user_followup", secs=int(elapsed))}
+                    )
         finally:
             self._persist_session_state(license_id)
 
@@ -2841,13 +3025,13 @@ class AiOpsClientApp:
                     if msg in ("revoked", "quota_exhausted"):
                         self._uiq.put(("die", msg))
                     else:
-                        self._uiq.put(("log", msg, True))
+                        self._uiq.put(("log", msg, "error"))
                     return
                 if "tokenBalance" in data:
                     self._uiq.put(("tokens", int(data["tokenBalance"])))
-                self._uiq.put(("log", data.get("content", "")))
+                self._uiq.put(("log", data.get("content", ""), "assistant"))
             except Exception as e:
-                self._uiq.put(("log", uil.t(self._ui_locale, "vision.err", err=e), True))
+                self._uiq.put(("log", uil.t(self._ui_locale, "vision.err", err=e), "error"))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -2903,8 +3087,16 @@ class AiOpsClientApp:
                 kind, *rest = self._uiq.get_nowait()
                 if kind == "log":
                     text = rest[0]
-                    red = len(rest) > 1 and rest[1]
-                    self._append_log(str(text), force_red=bool(red))
+                    if len(rest) > 1:
+                        sec = rest[1]
+                        if sec is True:
+                            self._append_log(str(text), "error")
+                        elif isinstance(sec, str):
+                            self._append_log(str(text), sec)
+                        else:
+                            self._append_log(str(text), "info")
+                    else:
+                        self._append_log(str(text), "info")
                 elif kind == "preview":
                     self._set_preview(rest[0])
                     if getattr(self, "_preview_nb", None) is not None:

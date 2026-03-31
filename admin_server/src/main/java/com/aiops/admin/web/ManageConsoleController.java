@@ -2,13 +2,17 @@ package com.aiops.admin.web;
 
 import com.aiops.admin.config.AiOpsProperties;
 import com.aiops.admin.config.PublicBaseUrlService;
+import com.aiops.admin.dto.AnalyzeLogsRequest;
+import com.aiops.admin.entity.AdminErrorLog;
 import com.aiops.admin.entity.AiProvider;
 import com.aiops.admin.entity.AuthCode;
 import com.aiops.admin.entity.ModelUsageStat;
 import com.aiops.admin.repo.AiProviderRepository;
 import com.aiops.admin.repo.AuthCodeRepository;
 import com.aiops.admin.repo.ModelUsageStatRepository;
+import com.aiops.admin.service.AdminErrorLogService;
 import com.aiops.admin.service.AuthCodeService;
+import com.aiops.admin.service.ManageLogAnalysisService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -42,6 +46,8 @@ public class ManageConsoleController {
     private final AiProviderRepository aiProviderRepository;
     private final ModelUsageStatRepository modelUsageStatRepository;
     private final AuthCodeService authCodeService;
+    private final AdminErrorLogService adminErrorLogService;
+    private final ManageLogAnalysisService manageLogAnalysisService;
     private final AiOpsProperties aiOpsProperties;
     private final PublicBaseUrlService publicBaseUrlService;
     private static final int USAGE_PAGE_SIZE = 4;
@@ -124,7 +130,73 @@ public class ManageConsoleController {
         model.addAttribute("usageTotalPages", up.totalPages);
         Object mu = session.getAttribute("MANAGE_USER");
         model.addAttribute("manageUser", mu == null ? "" : String.valueOf(mu));
+        model.addAttribute("activeNav", "codes");
         return "manage/index";
+    }
+
+    /** Active providers for auth-code pinned-route dropdown (JSON). */
+    @GetMapping("/manage/provider-options")
+    @ResponseBody
+    public List<Map<String, Object>> providerOptionsApi() {
+        List<Map<String, Object>> providerOptions = new ArrayList<>();
+        for (AiProvider p : aiProviderRepository.findByActiveTrueOrderBySortOrderAscIdAsc()) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("id", p.getId());
+            o.put("name", p.getName());
+            o.put("model", p.getModel());
+            providerOptions.add(o);
+        }
+        return providerOptions;
+    }
+
+    @GetMapping("/manage/logs")
+    public String logsPage(jakarta.servlet.http.HttpSession session, Model model) {
+        Object mu = session.getAttribute("MANAGE_USER");
+        model.addAttribute("manageUser", mu == null ? "" : String.valueOf(mu));
+        model.addAttribute("activeNav", "logs");
+        String lid = aiOpsProperties.getManage().getLogAnalysisLicenseId();
+        model.addAttribute("logAnalysisLicenseConfigured", lid != null && !lid.isBlank());
+        return "manage/logs";
+    }
+
+    @GetMapping("/manage/logs/api")
+    @ResponseBody
+    public Map<String, Object> logsApi(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(required = false) String license,
+            @RequestParam(required = false) String level
+    ) {
+        int s = Math.max(1, Math.min(100, size));
+        int p = Math.max(0, page);
+        Page<AdminErrorLog> pg = adminErrorLogService.search(license, level, PageRequest.of(p, s));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (AdminErrorLog e : pg.getContent()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", e.getId());
+            m.put("createdAt", e.getCreatedAt() != null ? HEARTBEAT_FMT.format(e.getCreatedAt()) : "");
+            m.put("level", e.getLevel());
+            m.put("category", e.getCategory());
+            m.put("licenseId", e.getLicenseId() != null ? e.getLicenseId() : "");
+            m.put("message", e.getMessage());
+            m.put("detail", e.getDetail() != null ? e.getDetail() : "");
+            rows.add(m);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("rows", rows);
+        out.put("page", pg.getNumber());
+        out.put("size", pg.getSize());
+        out.put("totalPages", pg.getTotalPages());
+        out.put("totalElements", pg.getTotalElements());
+        return out;
+    }
+
+    /** AI analysis for current log filters (tokens billed to aiops.manage.log-analysis-license-id). */
+    @PostMapping("/manage/logs/analyze")
+    @ResponseBody
+    public Map<String, Object> analyzeLogs(@RequestBody(required = false) AnalyzeLogsRequest body) {
+        AnalyzeLogsRequest req = body != null ? body : new AnalyzeLogsRequest();
+        return manageLogAnalysisService.analyze(req);
     }
 
     @GetMapping("/manage/usage-models")
@@ -196,6 +268,42 @@ public class ManageConsoleController {
         hours = Math.min(Math.max(1, hours), Math.min(maxH, 24 * 7));
         aiOpsProperties.getAuthCode().setDefaultValidityHours(hours);
         return "redirect:/manage";
+    }
+
+    @PostMapping("/manage/auth-codes/{id}/pinned-provider")
+    @ResponseBody
+    public Map<String, Object> setPinnedAiProvider(
+            @PathVariable Long id,
+            @RequestParam(required = false) Long providerId
+    ) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        var optAc = authCodeRepository.findById(id);
+        if (optAc.isEmpty()) {
+            out.put("ok", false);
+            out.put("error", "auth_code_not_found");
+            return out;
+        }
+        AuthCode ac = optAc.get();
+        if (providerId == null) {
+            ac.setPinnedAiProviderId(null);
+            authCodeRepository.save(ac);
+            out.put("ok", true);
+            out.put("pinnedProviderId", null);
+            out.put("pinnedProviderName", null);
+            return out;
+        }
+        var optP = aiProviderRepository.findById(providerId);
+        if (optP.isEmpty()) {
+            out.put("ok", false);
+            out.put("error", "provider_not_found");
+            return out;
+        }
+        ac.setPinnedAiProviderId(optP.get().getId());
+        authCodeRepository.save(ac);
+        out.put("ok", true);
+        out.put("pinnedProviderId", optP.get().getId());
+        out.put("pinnedProviderName", optP.get().getName());
+        return out;
     }
 
     @PostMapping("/manage/auth-codes/{id}/revoke")
@@ -302,6 +410,7 @@ public class ManageConsoleController {
         model.addAttribute("providersRows", rows);
         Object mu = session.getAttribute("MANAGE_USER");
         model.addAttribute("manageUser", mu == null ? "" : String.valueOf(mu));
+        model.addAttribute("activeNav", "providers");
         return "manage/providers";
     }
 
@@ -338,6 +447,12 @@ public class ManageConsoleController {
 
     @PostMapping("/manage/providers/{id}/delete")
     public String deleteProvider(@PathVariable Long id) {
+        for (AuthCode ac : authCodeRepository.findAll()) {
+            if (id.equals(ac.getPinnedAiProviderId())) {
+                ac.setPinnedAiProviderId(null);
+                authCodeRepository.save(ac);
+            }
+        }
         aiProviderRepository.deleteById(id);
         return "redirect:/manage/providers";
     }
@@ -372,6 +487,14 @@ public class ManageConsoleController {
         row.put("lastHeartbeatText", code.getLastHeartbeat() != null ? HEARTBEAT_FMT.format(code.getLastHeartbeat()) : null);
         row.put("lastAiProvider", code.getLastAiProvider());
         row.put("lastAiModel", code.getLastAiModel());
+        row.put("pinnedProviderId", code.getPinnedAiProviderId());
+        String pinName = null;
+        if (code.getPinnedAiProviderId() != null) {
+            pinName = aiProviderRepository.findById(code.getPinnedAiProviderId())
+                    .map(AiProvider::getName)
+                    .orElse(null);
+        }
+        row.put("pinnedProviderName", pinName);
         row.put("lifetimeUsedTokens", code.getLifetimeUsedTokens());
         row.put("createdAtText", code.getCreatedAt() != null ? HEARTBEAT_FMT.format(code.getCreatedAt()) : null);
         return row;

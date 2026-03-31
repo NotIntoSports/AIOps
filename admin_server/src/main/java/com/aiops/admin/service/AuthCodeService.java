@@ -251,6 +251,17 @@ public class AuthCodeService {
         return ac;
     }
 
+    /** Pinned AI provider DB id for this license, or null to use global failover order. */
+    @Transactional(readOnly = true)
+    public Long findPinnedAiProviderId(String licenseId) {
+        if (licenseId == null || licenseId.isBlank()) {
+            return null;
+        }
+        return authCodeRepository.findByCode(licenseId.trim())
+                .map(AuthCode::getPinnedAiProviderId)
+                .orElse(null);
+    }
+
     @Transactional
     public void recordUsage(String licenseId, int totalTokens) {
         recordUsage(licenseId, totalTokens, null, null);

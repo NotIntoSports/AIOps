@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<!-- 管理台左侧导航（Kling 系：竖向主导航） -->
+<aside class="manage-sidebar" th:fragment="sidebar(activeNav)">
+    <div class="sb-logo">AI-Ops</div>
+    <nav class="sb-nav">
+        <a href="/manage" th:href="@{/manage}" class="sb-item" th:classappend="${#strings.equals(activeNav, 'codes')} ? ' is-active' : ''"
+           th:text="#{nav.codes}">Codes</a>
+        <a href="/manage/providers" th:href="@{/manage/providers}" class="sb-item"
+           th:classappend="${#strings.equals(activeNav, 'providers')} ? ' is-active' : ''"
+           th:text="#{nav.providers}">Providers</a>
+        <a href="/manage/logs" th:href="@{/manage/logs}" class="sb-item"
+           th:classappend="${#strings.equals(activeNav, 'logs')} ? ' is-active' : ''"
+           th:text="#{nav.logs}">Logs</a>
+    </nav>
+    <div class="sb-bottom">
+        <div class="sb-lang">
+            <span th:text="#{common.lang.switch}">Lang</span>:
+            <th:block th:if="${#strings.equals(activeNav, 'codes')}">
+                <a th:href="@{/manage(lang='zh_CN')}" th:text="#{common.lang.zh}">中文</a>
+                <a th:href="@{/manage(lang='en')}" th:text="#{common.lang.en}">EN</a>
+            </th:block>
+            <th:block th:if="${#strings.equals(activeNav, 'providers')}">
+                <a th:href="@{/manage/providers(lang='zh_CN')}" th:text="#{common.lang.zh}">中文</a>
+                <a th:href="@{/manage/providers(lang='en')}" th:text="#{common.lang.en}">EN</a>
+            </th:block>
+            <th:block th:if="${#strings.equals(activeNav, 'logs')}">
+                <a th:href="@{/manage/logs(lang='zh_CN')}" th:text="#{common.lang.zh}">中文</a>
+                <a th:href="@{/manage/logs(lang='en')}" th:text="#{common.lang.en}">EN</a>
+            </th:block>
+        </div>
+        <div class="acct" id="acctMenu">
+            <button type="button" class="acct-btn" id="acctBtn"
+                    th:text="${#strings.isEmpty(manageUser) ? 'A' : #strings.toUpperCase(#strings.substring(manageUser,0,1))}">A</button>
+            <div class="acct-menu">
+                <div class="acct-user" th:text="${#strings.isEmpty(manageUser) ? 'admin' : manageUser}">admin</div>
+                <a th:href="|/manage#usageStatsCard|" th:text="#{nav.usage_stats}">Usage</a>
+                <a href="/manage/logout" th:href="@{/manage/logout}" th:text="#{nav.logout}">Log out</a>
+            </div>
+        </div>
+    </div>
+</aside>
+</body>
+</html>

@@ -1,6 +1,7 @@
 package com.aiops.admin.web;
 
 import com.aiops.admin.dto.*;
+import com.aiops.admin.service.AdminErrorLogService;
 import com.aiops.admin.service.AuthCodeService;
 import com.aiops.admin.service.MultiProviderRelayService;
 import jakarta.validation.Valid;
@@ -15,6 +16,7 @@ public class ClientApiController {
 
     private final AuthCodeService authCodeService;
     private final MultiProviderRelayService multiProviderRelayService;
+    private final AdminErrorLogService adminErrorLogService;
 
     @PostMapping("/auth")
     public ResponseEntity<AuthResponse> auth(@Valid @RequestBody AuthRequest req) {
@@ -41,11 +43,19 @@ public class ClientApiController {
         } catch (IllegalStateException e) {
             return unauthorizedChat(e.getMessage());
         }
+        Long pin = authCodeService.findPinnedAiProviderId(req.getLicenseId());
         MultiProviderRelayService.RelayResult relay = multiProviderRelayService.chatCompletionsWithFailover(
                 req.getMessages(),
-                req.getModel()
+                req.getModel(),
+                pin
         );
         if (!relay.ok()) {
+            adminErrorLogService.recordError(
+                    "RELAY_CHAT",
+                    req.getLicenseId(),
+                    relay.errorMessage(),
+                    pin != null ? "pinnedProviderId=" + pin : null
+            );
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(
                     ChatResponse.builder()
                             .ok(false)
@@ -60,6 +70,19 @@ public class ClientApiController {
         if (total > 0) {
             authCodeService.recordUsage(req.getLicenseId(), total, relay.providerName(), relay.providerModel());
         }
+        int toolCalls = relay.toolCalls() != null ? relay.toolCalls().size() : 0;
+        adminErrorLogService.recordInfo(
+                "RELAY_CHAT",
+                req.getLicenseId(),
+                String.format(
+                        "ok provider=%s model=%s totalTokens=%d toolCalls=%d",
+                        relay.providerName() != null ? relay.providerName() : "-",
+                        relay.providerModel() != null ? relay.providerModel() : "-",
+                        total,
+                        toolCalls
+                ),
+                pin != null ? "pinnedProviderId=" + pin : null
+        );
         return ResponseEntity.ok(
                 ChatResponse.builder()
                         .ok(true)
@@ -78,12 +101,20 @@ public class ClientApiController {
         } catch (IllegalStateException e) {
             return unauthorizedVision(e.getMessage());
         }
+        Long pin = authCodeService.findPinnedAiProviderId(req.getLicenseId());
         MultiProviderRelayService.RelayResult relay = multiProviderRelayService.visionWithFailover(
                 req.getImageBase64(),
                 req.getPrompt(),
-                req.getModel()
+                req.getModel(),
+                pin
         );
         if (!relay.ok()) {
+            adminErrorLogService.recordError(
+                    "RELAY_VISION",
+                    req.getLicenseId(),
+                    relay.errorMessage(),
+                    pin != null ? "pinnedProviderId=" + pin : null
+            );
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(
                     VisionResponse.builder()
                             .ok(false)
@@ -98,6 +129,17 @@ public class ClientApiController {
         if (total > 0) {
             authCodeService.recordUsage(req.getLicenseId(), total, relay.providerName(), relay.providerModel());
         }
+        adminErrorLogService.recordInfo(
+                "RELAY_VISION",
+                req.getLicenseId(),
+                String.format(
+                        "ok provider=%s model=%s totalTokens=%d",
+                        relay.providerName() != null ? relay.providerName() : "-",
+                        relay.providerModel() != null ? relay.providerModel() : "-",
+                        total
+                ),
+                pin != null ? "pinnedProviderId=" + pin : null
+        );
         return ResponseEntity.ok(
                 VisionResponse.builder()
                         .ok(true)

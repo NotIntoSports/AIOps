@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html th:lang="${#locale.language}" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <title th:text="#{logs.page_title}">Logs</title>
+    <link rel="stylesheet" th:href="@{/css/manage-shell.css}"/>
+    <style>
+        :root{
+            --bg:#070913; --panel:rgba(17,23,37,.62); --line:rgba(149,181,255,.24); --text:#e8eeff; --muted:#9baecc;
+            --accent:#6ea8ff; --accent2:#9f7bff;
+        }
+        a { color: #8dc0ff; }
+        .card {
+            backdrop-filter: blur(12px);
+            background: linear-gradient(165deg, rgba(18,24,40,.82), rgba(12,18,31,.56));
+            border: 1px solid var(--line); border-radius: 14px; padding: 1rem; margin-bottom: 1rem;
+            box-shadow: 0 24px 52px rgba(6,10,20,.38), inset 0 1px 0 rgba(255,255,255,.04);
+        }
+        table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+        th, td { text-align: left; padding: 0.45rem 0.35rem; border-bottom: 1px solid rgba(149,181,255,.2); vertical-align: top; }
+        th { color: var(--muted); font-weight: 500; }
+        .err { color: #f85149; }
+        .warn { color: #d29922; }
+        .info { color: #3fb950; }
+        .mono { font-family: ui-monospace, monospace; font-size: 0.72rem; word-break: break-all; }
+        .filters { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; margin-bottom: 1rem; }
+        label { font-size: 0.78rem; color: var(--muted); display: block; margin-bottom: 0.2rem; }
+        input[type="text"], select {
+            padding: 0.42rem 0.5rem; border-radius: 10px;
+            border: 1px solid rgba(153,181,255,.26); background: rgba(8,13,24,.74); color: #e7ecf3; min-width: 200px;
+        }
+        button { padding: 0.4rem 0.75rem; border-radius: 10px; border: none; cursor: pointer; font-size: 0.8rem; }
+        .btn-on { background: linear-gradient(90deg,var(--accent),var(--accent2)); color: #fff; }
+        .btn-off { background: rgba(139,155,180,.28); color: #e7ecf3; }
+        .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.75rem; font-size: 0.8rem; color: var(--muted); }
+        .modal-overlay {
+            display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 1000;
+            align-items: center; justify-content: center; padding: 1rem;
+        }
+        .modal-overlay.open { display: flex; }
+        .modal-box {
+            background: linear-gradient(165deg, rgba(18,24,40,.95), rgba(12,18,31,.9)); border: 1px solid var(--line); border-radius: 12px;
+            padding: 1.1rem; max-width: 42rem; width: 100%; max-height: 85vh; overflow: auto;
+        }
+        .modal-box pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 0.78rem; color: #c8d4f0; }
+        .analyze-out {
+            white-space: pre-wrap;
+            word-break: break-word;
+            margin: 0;
+            font-size: 0.82rem;
+            color: #c8d4f0;
+            line-height: 1.45;
+        }
+        textarea.analyze-q {
+            width: 100%;
+            box-sizing: border-box;
+            margin-bottom: 0.6rem;
+            min-height: 3.2rem;
+            padding: 0.45rem 0.5rem;
+            border-radius: 10px;
+            border: 1px solid rgba(153,181,255,.26);
+            background: rgba(8,13,24,.74);
+            color: #e7ecf3;
+            font-size: 0.82rem;
+            font-family: inherit;
+        }
+    </style>
+</head>
+<body class="has-manage-shell">
+<div class="manage-layout">
+<aside th:replace="~{manage/fragments :: sidebar(${activeNav})}"></aside>
+<div class="manage-main">
+<header class="manage-main-head">
+    <h1 th:text="#{logs.heading}">Logs</h1>
+</header>
+
+<div id="logsVue">
+<div class="card">
+    <p style="margin:0 0 1rem;font-size:0.85rem;color:var(--muted);" th:text="#{logs.intro}">Intro</p>
+    <div class="filters">
+        <div>
+            <label for="fLicense" th:text="#{logs.filter.license}">UUID</label>
+            <input type="text" id="fLicense" v-model.trim="filterLicense" :placeholder="texts.filterLicensePh"/>
+        </div>
+        <div>
+            <label for="fLevel" th:text="#{logs.filter.level}">Level</label>
+            <select id="fLevel" v-model="filterLevel">
+                <option value="">{{ texts.allLevels }}</option>
+                <option value="INFO" th:text="#{logs.level.info}">INFO</option>
+                <option value="WARN">{{ texts.levelWarn }}</option>
+                <option value="ERROR">{{ texts.levelError }}</option>
+            </select>
+        </div>
+        <button type="button" class="btn-on" @click="load(0)" th:text="#{logs.filter.apply}">Apply</button>
+        <button type="button" class="btn-off" @click="refresh" th:text="#{logs.filter.refresh}">Refresh</button>
+    </div>
+    <div class="pager">
+        <span>{{ paginationText }}</span>
+        <button type="button" class="btn-off" :disabled="page &lt;= 0" @click="load(page - 1)">‹</button>
+        <button type="button" class="btn-off" :disabled="page &gt;= totalPages - 1" @click="load(page + 1)">›</button>
+    </div>
+    <table>
+        <thead>
+        <tr>
+            <th th:text="#{logs.th.time}">Time</th>
+            <th th:text="#{logs.th.level}">Lv</th>
+            <th th:text="#{logs.th.category}">Cat</th>
+            <th th:text="#{logs.th.license}">Lic</th>
+            <th th:text="#{logs.th.message}">Msg</th>
+            <th th:text="#{logs.th.detail}">Detail</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr v-for="r in rows" :key="r.id">
+            <td class="mono">{{ r.createdAt }}</td>
+            <td :class="rowLevelClass(r.level)">{{ r.level }}</td>
+            <td class="mono">{{ r.category }}</td>
+            <td class="mono">{{ r.licenseId || '—' }}</td>
+            <td class="mono">{{ r.message }}</td>
+            <td>
+                <button type="button" class="btn-off" v-if="r.detail" @click="openDetail(r)">{{ texts.viewDetail }}</button>
+                <span v-else>—</span>
+            </td>
+        </tr>
+        <tr v-if="rows.length === 0">
+            <td colspan="6" style="color:var(--muted);text-align:center;padding:1.2rem;">{{ texts.empty }}</td>
+        </tr>
+        </tbody>
+    </table>
+</div>
+
+<div class="card" th:unless="${logAnalysisLicenseConfigured}">
+    <p style="margin:0;font-size:0.85rem;color:#d29922;line-height:1.5;" th:text="#{logs.analyze.config_missing}">config</p>
+</div>
+<div class="card" th:if="${logAnalysisLicenseConfigured}">
+    <h2 style="margin:0 0 0.5rem;font-size:0.95rem;" th:text="#{logs.analyze.title}">AI</h2>
+    <p style="margin:0 0 0.75rem;font-size:0.82rem;color:var(--muted);line-height:1.5;"
+       th:text="#{logs.analyze.intro}">intro</p>
+    <textarea class="analyze-q" v-model.trim="analyzeQuestion" rows="2"
+              :placeholder="texts.analyzePlaceholder"></textarea>
+    <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;">
+        <button type="button" class="btn-on" :disabled="analyzeBusy || rows.length === 0" @click="analyzePage">
+            {{ analyzeBusy ? texts.analyzeBusy : texts.analyzeButton }}
+        </button>
+    </div>
+    <p v-if="analyzeError" style="margin:0.75rem 0 0;color:#f85149;font-size:0.82rem;line-height:1.45;">{{ analyzeError }}</p>
+    <p v-if="analyzeUsageLine" style="margin:0.5rem 0 0;font-size:0.78rem;color:var(--muted);">{{ analyzeUsageLine }}</p>
+    <div v-if="analyzeResult" style="margin-top:0.75rem;">
+        <h3 style="margin:0 0 0.35rem;font-size:0.88rem;color:var(--muted);" th:text="#{logs.analyze.result}">result</h3>
+        <pre class="mono analyze-out">{{ analyzeResult }}</pre>
+    </div>
+</div>
+
+<div class="modal-overlay" :class="{ open: detailOpen }" @click.self="detailOpen = false">
+    <div class="modal-box">
+        <h3 style="margin:0 0 0.75rem;font-size:1rem;" th:text="#{logs.detail_title}">Detail</h3>
+        <pre>{{ detailText }}</pre>
+        <div style="margin-top:1rem;text-align:right;">
+            <button type="button" class="btn-off" @click="detailOpen = false" th:text="#{logs.close}">Close</button>
+        </div>
+    </div>
+</div>
+</div>
+
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script th:inline="javascript">
+    window.logsConfig = {
+        size: 25,
+        texts: {
+            filterLicensePh: /*[[#{codes.filter.uuid}]]*/ 'UUID',
+            allLevels: /*[[#{logs.filter.all_levels}]]*/ 'All',
+            levelError: 'ERROR',
+            levelWarn: 'WARN',
+            levelInfo: /*[[#{logs.level.info}]]*/ 'INFO',
+            viewDetail: /*[[#{logs.view_detail}]]*/ 'View',
+            empty: /*[[#{logs.empty}]]*/ '—',
+            pagination: /*[[#{logs.pagination}]]*/ '',
+            analyzeButton: /*[[#{logs.analyze.button}]]*/ '',
+            analyzeBusy: /*[[#{logs.analyze.busy}]]*/ '',
+            analyzePlaceholder: /*[[#{logs.analyze.placeholder}]]*/ '',
+            analyzeUsage: /*[[#{logs.analyze.usage}]]*/ '',
+            analyzeErr: {
+                log_analysis_license_not_configured: /*[[#{logs.analyze.err.no_license}]]*/ '',
+                log_analysis_license_not_found: /*[[#{logs.analyze.err.not_found}]]*/ '',
+                log_analysis_license_revoked: /*[[#{logs.analyze.err.revoked}]]*/ '',
+                log_analysis_license_expired: /*[[#{logs.analyze.err.expired}]]*/ '',
+                log_analysis_quota_exhausted: /*[[#{logs.analyze.err.quota}]]*/ '',
+                log_analysis_no_logs: /*[[#{logs.analyze.err.no_logs}]]*/ '',
+                log_analysis_upstream: /*[[#{logs.analyze.err.upstream}]]*/ ''
+            }
+        }
+    };
+</script>
+<script>
+    document.addEventListener('DOMContentLoaded', function () {
+        const acctWrap = document.getElementById('acctMenu');
+        const acctBtn = document.getElementById('acctBtn');
+        if (acctWrap && acctBtn) {
+            acctBtn.addEventListener('click', function (e) {
+                e.preventDefault();
+                acctWrap.classList.toggle('open');
+            });
+            document.addEventListener('click', function (e) {
+                if (!acctWrap.contains(e.target)) acctWrap.classList.remove('open');
+            });
+        }
+        const cfg = window.logsConfig || { size: 25, texts: {} };
+        const texts = cfg.texts || {};
+        const analyzeErrMap = texts.analyzeErr || {};
+        const logsRoot = document.getElementById('logsVue');
+        if (window.Vue && logsRoot) {
+            window.Vue.createApp({
+                data() {
+                    return {
+                        rows: [],
+                        page: 0,
+                        size: Number(cfg.size || 25),
+                        totalPages: 1,
+                        totalElements: 0,
+                        filterLicense: '',
+                        filterLevel: '',
+                        detailOpen: false,
+                        detailText: '',
+                        analyzeQuestion: '',
+                        analyzeBusy: false,
+                        analyzeResult: '',
+                        analyzeError: '',
+                        analyzeUsageLine: '',
+                        texts
+                    };
+                },
+                computed: {
+                    paginationText() {
+                        let s = texts.pagination || '';
+                        return s
+                            .replace(/\{0\}/g, String(this.page + 1))
+                            .replace(/\{1\}/g, String(Math.max(1, this.totalPages)))
+                            .replace(/\{2\}/g, String(this.totalElements));
+                    }
+                },
+                methods: {
+                    rowLevelClass(lv) {
+                        if (lv === 'ERROR') return 'err';
+                        if (lv === 'WARN') return 'warn';
+                        if (lv === 'INFO') return 'info';
+                        return '';
+                    },
+                    async load(p) {
+                        this.page = Math.max(0, Number(p || 0));
+                        const q = new URLSearchParams();
+                        q.set('page', String(this.page));
+                        q.set('size', String(this.size));
+                        if (this.filterLicense) q.set('license', this.filterLicense);
+                        if (this.filterLevel) q.set('level', this.filterLevel);
+                        const r = await fetch('/manage/logs/api?' + q.toString(), {
+                            credentials: 'same-origin',
+                            headers: { 'Accept': 'application/json' }
+                        });
+                        if (!r.ok) return;
+                        const d = await r.json();
+                        this.rows = Array.isArray(d.rows) ? d.rows : [];
+                        this.totalPages = Math.max(1, Number(d.totalPages || 1));
+                        this.totalElements = Number(d.totalElements || 0);
+                    },
+                    refresh() {
+                        this.load(this.page);
+                    },
+                    openDetail(r) {
+                        const parts = [];
+                        parts.push((r.message || '') + '\n\n--- detail ---\n' + (r.detail || ''));
+                        this.detailText = parts.join('');
+                        this.detailOpen = true;
+                    },
+                    async analyzePage() {
+                        if (this.analyzeBusy || this.rows.length === 0) return;
+                        this.analyzeBusy = true;
+                        this.analyzeError = '';
+                        this.analyzeResult = '';
+                        this.analyzeUsageLine = '';
+                        try {
+                            const r = await fetch('/manage/logs/analyze', {
+                                method: 'POST',
+                                credentials: 'same-origin',
+                                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                                body: JSON.stringify({
+                                    page: this.page,
+                                    size: this.size,
+                                    license: this.filterLicense || '',
+                                    level: this.filterLevel || '',
+                                    question: this.analyzeQuestion || ''
+                                })
+                            });
+                            const d = await r.json().catch(() => ({}));
+                            if (d && d.ok) {
+                                this.analyzeResult = d.analysis || '';
+                                const u = d.usage || {};
+                                const tt = Number(u.totalTokens || 0);
+                                const bal = Number(d.tokenBalance != null ? d.tokenBalance : 0);
+                                let s = texts.analyzeUsage || '';
+                                this.analyzeUsageLine = s
+                                    .replace(/\{0\}/g, String(tt))
+                                    .replace(/\{1\}/g, String(bal));
+                            } else {
+                                const code = d && d.error ? d.error : '';
+                                const mapped = analyzeErrMap[code] || '';
+                                const raw = d && d.message ? String(d.message) : '';
+                                this.analyzeError = (mapped && raw) ? (mapped + ': ' + raw) : (mapped || raw || code || 'error');
+                            }
+                        } catch (e) {
+                            this.analyzeError = String(e && e.message ? e.message : e);
+                        } finally {
+                            this.analyzeBusy = false;
+                        }
+                    }
+                },
+                mounted() {
+                    this.load(0);
+                }
+            }).mount('#logsVue');
+        }
+    });
+</script>
+</div>
+</div>
+</body>
+</html>

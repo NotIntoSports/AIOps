@@ -37,5 +37,10 @@ public class AiOpsProperties {
         private String username = "admin";
         /** 管理后台登录密码（浏览器或 Basic / X-Admin-Password）。 */
         private String password = "";
+        /**
+         * 「运行日志 AI 分析」消耗的 TOKEN 计入该授权码（UUID，与客户端授权码同源表）。
+         * 在管理台生成一条高额度专用码，将 UUID 填在此处；未配置则无法调用分析接口。
+         */
+        private String logAnalysisLicenseId = "";
     }
 }

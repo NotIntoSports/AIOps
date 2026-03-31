@@ -60,6 +60,13 @@ public class AuthCode {
 
     private Instant lastAiUsedAt;
 
+    /**
+     * When set, chat/vision for this license uses only this AI provider row (must be active),
+     * instead of global failover order. Null = use default global ordering.
+     */
+    @Column(name = "pinned_ai_provider_id")
+    private Long pinnedAiProviderId;
+
     private Instant lastHeartbeat;
 
     @Column(nullable = false)

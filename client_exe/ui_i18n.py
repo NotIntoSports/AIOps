@@ -90,6 +90,14 @@ STRINGS: dict[str, dict[str, str]] = {
             "6) 避免使用会因“无匹配”返回非 0 的过滤命令导致误判（如 grep）；优先 `docker ... --format` + `rg`，或在仅做探测时追加 `|| true`。\n"
             "7) 任务阶段性完成后，在回复中说明已完成项、剩余风险与下一步；本客户端会把工具输出写入「用户目录/.aiops/ops_log.md」，结论需可读。\n"
         ),
+        "chat.context.trimmed": (
+            "【体积优化】发往服务器的对话 JSON 已超过安全阈值，已自动压缩：去掉历史消息中的附图、缩短较早的工具输出与长文本，必要时丢弃最早对话轮次，以降低触发上游「单请求约 6MB」限制的风险。"
+        ),
+        "chat.stall.wait_hint": "【耗时提示】本轮等待模型约 {secs} 秒；若经常很慢可能是推理或网络原因，将向模型追加自检提示并再走一轮。",
+        "chat.stall.user_followup": (
+            "（客户端自动提示）上一轮模型或上游耗时超过 {secs} 秒。请你判断：① 仍属可接受的慢推理；② 可能卡死、命令不合适或应先优化策略（超时、分步、换镜像源等）。"
+            "用一两句话给出结论；若需要优化，请直接调用最合适的工具继续执行，不要只描述不行动。"
+        ),
         "cluster.title": "集群（MCP：list-servers / cluster-exec / test-servers 多机；绿灯=SSH 就绪）",
         "cluster.alias": "别名",
         "cluster.host": "主机",
@@ -231,6 +239,14 @@ STRINGS: dict[str, dict[str, str]] = {
             "5) If sudo prompt waits, lock files are held, repo/DNS is unreachable, or network resets occur, proactively diagnose and switch fallback plans instead of waiting silently.\n"
             "6) Avoid filters that return non-zero on 'no match' and cause false failures (e.g., grep); prefer `docker ... --format` + `rg`, or add `|| true` for probe-only checks.\n"
             "7) At each phase end, summarize completed work, remaining risk, and next action. Full tool output is persisted to ~/.aiops/ops_log.md; keep conclusions clear.\n"
+        ),
+        "chat.context.trimmed": (
+            "[Size guard] Outbound chat JSON exceeded a safe limit; trimmed historical images, shortened older tool/text output, and may drop oldest turns to reduce ~6MB upstream request errors."
+        ),
+        "chat.stall.wait_hint": "[Latency] Model round-trip ~{secs}s; if this is common it may be slow reasoning or network—a self-check prompt will be injected for the next round.",
+        "chat.stall.user_followup": (
+            "(Client auto-prompt) The last model/upstream step took over {secs}s. Decide: (1) acceptable slowness; (2) stuck / bad command / needs better strategy (timeouts, phases, mirrors). "
+            "Answer briefly; if you should optimize, call the right tools and continue—do not only narrate."
         ),
         "cluster.title": "Cluster (MCP: list-servers / cluster-exec / test-servers; green=SSH ready)",
         "cluster.alias": "Alias",

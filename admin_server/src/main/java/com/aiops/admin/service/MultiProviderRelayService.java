@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -29,7 +30,15 @@ public class MultiProviderRelayService {
     private final ObjectMapper mapper = new ObjectMapper();
 
     public RelayResult chatCompletionsWithFailover(JsonNode messages, String modelOverride) {
-        List<AiProvider> providers = providerRepository.findByActiveTrueOrderBySortOrderAscIdAsc();
+        return chatCompletionsWithFailover(messages, modelOverride, null);
+    }
+
+    /**
+     * @param pinnedProviderId when non-null, try this provider first exclusively if it is active;
+     *                         otherwise fall back to global active-provider order.
+     */
+    public RelayResult chatCompletionsWithFailover(JsonNode messages, String modelOverride, Long pinnedProviderId) {
+        List<AiProvider> providers = resolveProviderOrder(pinnedProviderId);
         if (providers.isEmpty()) {
             return RelayResult.error("No active AI provider configured");
         }
@@ -45,8 +54,40 @@ public class MultiProviderRelayService {
         return RelayResult.error("All active providers failed. Last error: " + last);
     }
 
+    /**
+     * Chat/completions without tools (e.g. manage-console log analysis). Avoids large tool schemas in the request body.
+     */
+    public RelayResult chatCompletionsPlain(JsonNode userMessages, String modelOverride, Long pinnedProviderId, String systemPrompt) {
+        List<AiProvider> providers = resolveProviderOrder(pinnedProviderId);
+        if (providers.isEmpty()) {
+            return RelayResult.error("No active AI provider configured");
+        }
+        String last = null;
+        for (AiProvider p : providers) {
+            RelayResult r = plainOnce(p, userMessages, modelOverride, systemPrompt);
+            if (r.ok()) {
+                return r.withProvider(
+                        p.getName(),
+                        modelOverride != null && !modelOverride.isBlank() ? modelOverride : p.getModel()
+                );
+            }
+            last = r.errorMessage();
+            log.warn("Provider {} ({}) plain chat failed: {}", p.getId(), p.getName(), last);
+        }
+        return RelayResult.error("All active providers failed. Last error: " + last);
+    }
+
     public RelayResult visionWithFailover(String imageBase64, String userPrompt, String modelOverride) {
-        List<AiProvider> providers = providerRepository.findByActiveTrueOrderBySortOrderAscIdAsc();
+        return visionWithFailover(imageBase64, userPrompt, modelOverride, null);
+    }
+
+    public RelayResult visionWithFailover(
+            String imageBase64,
+            String userPrompt,
+            String modelOverride,
+            Long pinnedProviderId
+    ) {
+        List<AiProvider> providers = resolveProviderOrder(pinnedProviderId);
         if (providers.isEmpty()) {
             return RelayResult.error("No active AI provider configured");
         }
@@ -60,6 +101,23 @@ public class MultiProviderRelayService {
             log.warn("Provider {} ({}) vision failed: {}", p.getId(), p.getName(), last);
         }
         return RelayResult.error("All active providers failed for vision. Last error: " + last);
+    }
+
+    private List<AiProvider> resolveProviderOrder(Long pinnedProviderId) {
+        if (pinnedProviderId != null) {
+            return providerRepository.findById(pinnedProviderId)
+                    .filter(AiProvider::isActive)
+                    .map(p -> {
+                        List<AiProvider> one = new ArrayList<>(1);
+                        one.add(p);
+                        return one;
+                    })
+                    .orElseGet(() -> {
+                        log.warn("Pinned AI provider id {} missing or inactive; using global failover order", pinnedProviderId);
+                        return providerRepository.findByActiveTrueOrderBySortOrderAscIdAsc();
+                    });
+        }
+        return providerRepository.findByActiveTrueOrderBySortOrderAscIdAsc();
     }
 
     private RelayResult chatOnce(AiProvider p, JsonNode messages, String modelOverride) {
@@ -107,6 +165,33 @@ public class MultiProviderRelayService {
         return postChatCompletions(base, p.getApiKey(), body);
     }
 
+    private RelayResult plainOnce(AiProvider p, JsonNode messages, String modelOverride, String systemPrompt) {
+        if (p.getApiKey() == null || p.getApiKey().isBlank()) {
+            return RelayResult.error("Empty API key");
+        }
+        String base = trimSlash(p.getBaseUrl());
+        String model = modelOverride != null && !modelOverride.isBlank()
+                ? modelOverride
+                : p.getModel();
+
+        ObjectNode body = mapper.createObjectNode();
+        body.put("model", model);
+        ArrayNode merged = mapper.createArrayNode();
+        ObjectNode sys = merged.addObject();
+        sys.put("role", "system");
+        sys.put("content",
+                systemPrompt != null && !systemPrompt.isBlank()
+                        ? systemPrompt
+                        : "You are a helpful assistant.");
+        if (messages != null && messages.isArray()) {
+            for (JsonNode m : messages) {
+                merged.add(m);
+            }
+        }
+        body.set("messages", merged);
+        return postChatCompletions(base, p.getApiKey(), body);
+    }
+
     private RelayResult visionOnce(AiProvider p, String imageBase64, String userPrompt, String modelOverride) {
         if (p.getApiKey() == null || p.getApiKey().isBlank()) {
             return RelayResult.error("Empty API key");
@@ -143,15 +228,95 @@ public class MultiProviderRelayService {
                 .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .build();
 
-        JsonNode root = client.post()
-                .uri("/chat/completions")
-                .bodyValue(body)
-                .retrieve()
-                .bodyToMono(JsonNode.class)
-                .onErrorResume(e -> Mono.just(errorNode(e.getMessage())))
-                .block();
+        JsonNode root;
+        try {
+            root = client.post()
+                    .uri("/chat/completions")
+                    .bodyValue(body)
+                    .exchangeToMono(response -> {
+                        HttpStatusCode sc = response.statusCode();
+                        if (sc.is2xxSuccessful()) {
+                            return response.bodyToMono(JsonNode.class)
+                                    .switchIfEmpty(Mono.fromCallable(mapper::createObjectNode));
+                        }
+                        return response.bodyToMono(String.class)
+                                .defaultIfEmpty("")
+                                .map(rawBody -> {
+                                    String detail = formatUpstreamErrorBody(sc.value(), rawBody);
+                                    log.warn("Upstream chat/completions rejected: {}", abbreviate(detail, 8000));
+                                    return errorNode(detail);
+                                });
+                    })
+                    .onErrorResume(e -> {
+                        log.warn("Upstream chat/completions transport error: {}", e.toString());
+                        String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                        return Mono.just(errorNode("transport: " + msg));
+                    })
+                    .block();
+        } catch (Exception e) {
+            log.warn("Upstream chat/completions failed: {}", e.toString());
+            return RelayResult.error(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+        }
 
+        if (root == null) {
+            return RelayResult.error("Empty upstream response");
+        }
         return parseCompletion(root);
+    }
+
+    /**
+     * 将上游（DashScope / OpenAI 等）返回体解析为可读说明；便于排查 400 的真实原因（模型、tools、额度等）。
+     */
+    private String formatUpstreamErrorBody(int statusCode, String rawBody) {
+        String prefix = "HTTP " + statusCode;
+        if (rawBody == null || rawBody.isBlank()) {
+            return prefix + " (empty response body)";
+        }
+        try {
+            JsonNode n = mapper.readTree(rawBody);
+            if (n.has("error")) {
+                JsonNode err = n.get("error");
+                if (err != null && err.isTextual()) {
+                    return prefix + ": " + err.asText();
+                }
+                if (err != null && err.isObject()) {
+                    String msg = err.path("message").asText("");
+                    String code = err.path("code").asText("");
+                    String typ = err.path("type").asText("");
+                    String param = err.path("param").asText("");
+                    if (!msg.isEmpty()) {
+                        StringBuilder sb = new StringBuilder(prefix).append(": ").append(msg);
+                        if (!code.isEmpty()) {
+                            sb.append(" [code=").append(code).append("]");
+                        }
+                        if (!typ.isEmpty()) {
+                            sb.append(" [type=").append(typ).append("]");
+                        }
+                        if (!param.isEmpty()) {
+                            sb.append(" [param=").append(param).append("]");
+                        }
+                        return sb.toString();
+                    }
+                }
+            }
+            if (n.has("message") && n.get("message").isTextual()) {
+                return prefix + ": " + n.get("message").asText();
+            }
+        } catch (Exception ignored) {
+            // fall through: raw text
+        }
+        return prefix + ": " + abbreviate(rawBody.trim(), 2000);
+    }
+
+    private static String abbreviate(String s, int max) {
+        if (s == null) {
+            return "";
+        }
+        String t = s.trim();
+        if (t.length() <= max) {
+            return t;
+        }
+        return t.substring(0, max) + "…(truncated)";
     }
 
     private static String extractDataUrlOrRaw(String imageBase64) {

@@ -30,6 +30,9 @@
 ### 对话与工具
 
 - **`/v1/chat`**：`messages` 为 OpenAI 格式 JSON（含 `tool_calls` / `tool` 轮询）。
+- **请求体体积（防 6MB 级 400）**：`_compact_messages_for_upstream` 对 **`system×2 + chat_messages`** 做深拷贝后压缩，目标约 **`_CHAT_BODY_BUDGET_BYTES`（5_200_000）**；与 `licenseId`+`mac` 同结构 **`json.dumps` 字节数**估算。顺序：**去掉历史 user 多模态中的图片**（仅保留最近一条 user 多模态中的图）、**截断较长 tool 文本**、**截断较早 user/assistant 纯文本**、**按轮从最早丢弃**（在两条 system 之后）、必要时硬截断 tool。本地 **`chat_messages`** 不删，仅影响当次 POST；首次压缩时 **`_uiq` 提示** `chat.context.trimmed`。
+- **慢响应（约 30s）**：`POST` 前后计时 **`elapsed ≥ _STALL_SLOW_SECONDS`** 时橙色 **`chat.stall.wait_hint`**；若本轮有 **assistant 文本**且慢，或 **有 tool_calls 且慢**（工具跑完后），向 **`chat_messages` 追加** `chat.stall.user_followup`（user），再进入下一轮；**`max_rounds`** 提到 **12**；空文本回复不注入，避免死循环。
+- **运维日志颜色**：`_append_log(text, kind)` / `_uiq.put(("log", …, kind))` — `user` / `assistant` / `tool` / `info` / `error` / `stall`；`ScrolledText.tag_configure` 对应前景色。
 - **集群上下文**：客户端在每次 POST 前构造 **`_messages_for_chat_api()`**，在 `chat_messages` 前插入 **两条** **`role: system`**：① 集群 SSH 行摘要（别名、host:port、用户、enabled、online；**不含密码**），并提示模型对「测试连接」类请求直接调用 **`ssh_execute` / `exec_ssh_batch`**；② **`chat.context.verify`**（运维约定、退出码校验、**`ops_log.md`** 摘要）。
 - **`ssh_execute` / `exec_ssh_batch`**：`paramiko`。**对话工具链**（`_run_chat_tool_loop`）传入 **`stream_cb`** 时：`exec_command(..., get_pty=True)`，循环 **`channel.recv()`** 边读边 **`uiq.put(("ssh_stream", chunk))`**；左栏 **`ScrolledText`**（Notebook「SSH 实时」页）主线程追加。无回调时仍 **`stdout.read()`/`stderr.read()`** 一次性返回（MCP 等路径）。**`run_ssh_batch_on_rows`** 在流式模式下按主机**串行**执行并带主机头；非流式仍 **ThreadPoolExecutor** 并行。
 - **`ops_log.md`**：工具执行成功后 **`_append_ops_md`** 将工具名、参数 JSON、输出（截断）追加到 **`local_vault.aiops_dir() / "ops_log.md"`**（UTF-8）。
@@ -69,6 +72,7 @@
 ### Token 审计
 
 - 解析响应 **`usage`**，将 **`total_tokens`**（及兜底逻辑）累加到 **`AuthCode.usedTokens`**，并同步累加 **`AuthCode.lifetimeUsedTokens`**（**「重置消耗」** 只将 **`usedTokens`** 置 0，**不**清零 **`lifetimeUsedTokens`**）；剩余额度参与 **`/auth`/心跳/对话** 返回值。
+- **管理端「运行日志 AI 分析」**：`ManageLogAnalysisService` 在 **`POST /manage/logs/analyze`** 成功解析上游 **`usage`** 后，对 **`aiops.manage.log-analysis-license-id`**（**`ADMIN_LOG_ANALYSIS_LICENSE`**）配置的 **UUID** 调用 **`AuthCodeService.recordUsage`**（与客户端中继同一聚合逻辑：**`ModelUsageStat`** 同步增加）。该 UUID 须在库中存在且非吊销、未过期、额度未用尽；**不校验 MAC**（仅服务端扣费）。未配置该属性时接口返回错误码，前端仅展示配置提示。
 - **额度用尽**：**`recordUsage`** 在 **`usedTokens` 达到 `totalQuota`** 时将状态置为 **`QUOTA_EXHAUSTED`**（未人工作废时），**`heartbeat`** 在已用尽时也会同步该状态；**`/auth`** 对 **`QUOTA_EXHAUSTED`** 与 **`isQuotaExhausted`** 返回 **`quota_exhausted`**，**`requireUsable`** 拒绝对话/视觉。
 - **授权码期限**：**`generateEncodedAuthPack(totalQuota, validityHours)`** 将 **`expiryDate`** 设为 **`Instant.now().plus(h, ChronoUnit.HOURS)`**；有效时长钳制在 **1～maxValidityHours**（配置 **`aiops.auth-code.max-validity-hours`** / **`AIOPS_AUTH_MAX_HOURS`**，默认 **168**）；未传或非法时使用 **`defaultValidityHours`**（默认 **6**）。表单提交由 `ManageConsoleController` 与前端共同校验（小时 1–24、超 24 用天等）。
 
@@ -77,7 +81,7 @@
 - **资源**：`messages.properties`（与简中同文案，作默认回退）、`messages_zh_CN.properties`、`messages_en.properties`；Maven **`maven-resources-plugin`** 使用 **UTF-8**。
 - **`MessageSourceConfig`**：显式 Bean **`messageSource`**，**`ReloadableResourceBundleMessageSource`**，`basename` **`classpath:messages`**，**UTF-8**，`cacheSeconds=0`（开发期便于热读）；避免仅用 JDK `ResourceBundle` 时在部分环境下出现 **`??key??`** 未解析。
 - **`LocaleConfig`**：**`SessionLocaleResolver`**（默认 **`Locale.SIMPLIFIED_CHINESE`**）、**`LocaleChangeInterceptor`**（参数 **`lang=zh_CN`** \| **`en`**）。
-- **模板**：**`login.html` / `index.html` / `providers.html`** 使用 **`#{...}`**；页眉语言链接。
+- **模板**：**`login.html` / `index.html` / `providers.html` / `logs.html`** 等使用 **`#{...}`**；侧栏或页内语言链接。
 - **HTTP**：**`server.servlet.encoding`**、**`spring.thymeleaf.encoding`** 为 UTF-8（见 **`application.properties`**）。
 
 ### 嵌入基址（授权码中的 Base URL）
@@ -88,9 +92,10 @@
 - **端口**：**`ServletWebServerApplicationContext.getWebServer().getPort()`**。
 - **调用处**：管理页展示（**`ManageConsoleController`**）、生成授权码（**`AuthCodeService.generateEncodedAuthPack`**）。
 
-### 管理台 UI（授权码 / 厂商）
+### 管理台 UI（授权码 / 厂商 / 运行日志）
 
-- **视觉**：**`templates/manage/login.html`、`index.html`、`providers.html`** 采用暗色玻璃风（渐变背景、半透明卡片、霓虹主色按钮），与 **Kling（kling.ai/app）** 类产品系观感接近；与 Thymeleaf + Vue3 并存。
+- **布局**：**`static/css/manage-shell.css`** + **`templates/manage/fragments.html`** 片段 **`sidebar(activeNav)`** — 业务页 **`/manage`、`/manage/providers`、`/manage/logs`、`/manage/login`** 等使用 **左侧边栏**（授权码、AI 厂商、运行日志、语言、账号），主区 **`manage-main`**。
+- **视觉**：与 shell 组合的 **`templates/manage/login.html`、`index.html`、`providers.html`、`logs.html`** 等采用暗色玻璃风（渐变背景、半透明卡片、霓虹主色按钮），与 **Kling（kling.ai/app）** 类产品系观感接近；与 Thymeleaf + Vue3 并存。
 - **授权码页**：**Token 总额度** + **有效时长（小时）**；说明文案随语言切换。
 - **授权码一键复制**：两处复制入口
   - 「新生成的授权码」卡片：直接复制 `generatedPack` 文本框内容。
@@ -105,6 +110,8 @@
   - **SQLite 升级**：若 Hibernate `add column not null` 失败（旧版 SQLite），需手工执行  
     `ALTER TABLE auth_codes ADD COLUMN lifetime_used_tokens INTEGER NOT NULL DEFAULT 0;`
 - **厂商页**：**Base URL** 下拉 + 可编辑文本框；文案中英切换。
+- **运行日志**：**`GET /manage/logs`**（`ManageConsoleController.logsPage`）、**`GET /manage/logs/api`** 分页 JSON；表 **`admin_error_logs`** 实体 **`AdminErrorLog`**（级别 **INFO / WARN / ERROR**）。**`AdminErrorLogService`**：`recordInfo` / `recordWarn` / `recordError`；**`ClientApiController`** 在中继成功时 **`recordInfo`**（如 **`RELAY_CHAT` / `RELAY_VISION`**），失败时 **`recordError`**。
+- **日志 AI 分析**：**`POST /manage/logs/analyze`**，请求体 **`AnalyzeLogsRequest`**（`ids` 或 `page+size+license+level` + 可选 `question`）。**`MultiProviderRelayService.chatCompletionsPlain`**：上游 **`/chat/completions`** **不携带 tools**（与客户端中继的 **`chatOnce`** 区分，避免巨大 schema）。业务 **`ManageLogAnalysisService`** 组 Prompt、Failover、成功后 **`recordUsage`** 至 **`log-analysis-license-id`**。
 
 ### 国际化（客户端）
 
@@ -146,13 +153,16 @@
 - 客户端自愈能力：新增对话工具 **`client_install_deps`**，可在客户端本机自动执行 `pip install -U` 并可选 `playwright install chromium`；服务端 `MultiProviderRelayService` 同步注入该工具定义与提示词策略，遇到缺库/缺插件时优先自动补齐后重试任务。
 - 管理端前端（持续迁移）：`manage/index.html` 核心交互切换为 **Vue3** 数据驱动（生成授权码区、用量分页、实时状态表、详情弹窗）；新增“设为默认时间”接口 `POST /manage/auth-codes/default-validity`，并落实时长策略：小时仅 1–24、超过 24 需按天、默认值上限 7 天（`max-validity-hours` 默认 168）。
  - 管理端前端（继续迁移）：`manage/providers.html` 同步接入 **Vue3**（厂商列表渲染、启用/停用/删除动作、Base URL 厂商下拉与自定义输入联动）；`ManageConsoleController.providers` 新增 `providersRows` 视图数据，避免模板直接依赖实体渲染细节。
+- 管理端 **运行日志**：INFO 级别入库、**`/manage/logs`** 侧栏布局、**`POST /manage/logs/analyze`** + **`ManageLogAnalysisService`** + **`chatCompletionsPlain`**；**`AiOpsProperties.manage.logAnalysisLicenseId`** / **`ADMIN_LOG_ANALYSIS_LICENSE`**；`docker-compose.yml` 注入可选环境变量。
+- 客户端 **对话**：JSON 体积压缩（防 ~6MB）、运维日志分色、**≥30s** 慢响应自动 user 追问与 **`ui_i18n`** 文案 `chat.context.trimmed` / `chat.stall.*`。
  - 管理端构建：`admin_server` 升级 **Spring Boot 3.5.6**，`<java.version>` 提升至 **25**（Maven 编译/运行需本机 **JDK 25** 与 `JAVA_HOME` 一致）。
 - 客户端：左栏 **SSH 实时 / 截图** Notebook；**SSH 流式**；**`ops_log.md`**；**登录后隐藏授权行**、**连接信息条**（本机 IP + 集群摘要，**不展示控端 URL**）、**对话中断/回车发送/附图拖拽与选择**、**PTY 键盘输入回传**、**SFTP 传送文件**；MCP **绑定 0.0.0.0**、展示 **本机局域网 IP**。
 - 管理端 i18n：显式 **`ReloadableResourceBundleMessageSource`** + **`messages.properties`** 回退，UTF-8 全链路。
 - 嵌入基址：未配置 **`AIOPS_PUBLIC_BASE_URL`** 时按 **本机局域网 IPv4 + 端口** 自动生成（**`PublicBaseUrlService`** / **`LocalIpv4Address`**）。
 - **2026-03-30（wcy）**：完整按文件说明见下方 **「2026-03-30 变更归档」**；**.gitignore** 排除管理端 `*.log` 与 **`client_exe/.aiops/`**。
-- **2026-03-31**：管理台 **`login` / `index` / `providers`** 模板统一切至暗色玻璃风视觉；**`admin_server/pom.xml`** 固定 **Spring Boot 3.5.6**、**JDK 25**、**Lombok 注解处理器路径**；**`ManageConsoleController.providers`** 单次查库 **`providersRows`** 供 Vue 渲染；**README / README_EN / 本文档** 补充 Gitee 地址、JDK25+Lombok 编译提示、**`max-validity-hours`** 文档与 UI 说明。
+- **2026-03-31**：管理台 **`login` / `index` / `providers` / `logs`** 与 **`manage-shell`** 侧栏组合、暗色玻璃风视觉；**`/manage/logs`** 运行日志（INFO/WARN/ERROR）与可选 **AI 分析**（**`log-analysis-license-id`** / **`ADMIN_LOG_ANALYSIS_LICENSE`**）；**`admin_server/pom.xml`** 固定 **Spring Boot 3.5.6**、**JDK 25**、**Lombok 注解处理器路径**；**`ManageConsoleController.providers`** 单次查库 **`providersRows`** 供 Vue 渲染；**README / README_EN / 本文档** 补充 Gitee 地址、JDK25+Lombok 编译提示、**`max-validity-hours`** 文档与 UI 说明。
 - **管理端 Docker**：根目录 **`docker-compose.yml`** 编排 **`admin_server/Dockerfile`**（多阶段 **Maven + JDK25** 构建，**eclipse-temurin:25-jre-noble** 运行；**tini** 作 PID1）；数据卷挂载 **`/app/data`**（SQLite + `runtime-repo`）；环境变量与 **`README`** 快速开始中的 Docker 小节一致。
+- **对外文档**：**`README.md` / `README_EN.md`** 在架构图后增加 **逻辑分层说明** 与 **技术栈·版本表**（Java/Spring Boot/SQLite/Thymeleaf/Vue3/MCP/Python 依赖及 Docker 基镜像），便于对外介绍与投标材料引用。
 
 ---
 
