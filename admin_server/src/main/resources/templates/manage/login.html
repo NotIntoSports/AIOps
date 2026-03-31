@@ -38,6 +38,16 @@
             background:rgba(8,13,24,.74); color:var(--text);
             outline:none; transition:border-color .18s, box-shadow .18s;
         }
+        .password-wrap{position:relative}
+        .password-wrap input{padding-right:2.4rem}
+        .toggle-pass{
+            position:absolute; right:.42rem; top:50%; transform:translateY(-50%);
+            width:1.9rem; height:1.9rem; border-radius:8px; border:1px solid rgba(153,181,255,.24);
+            background:rgba(12,18,32,.82); color:#b9cffd; cursor:pointer;
+            display:flex; align-items:center; justify-content:center; font-size:.9rem; line-height:1;
+        }
+        .toggle-pass:hover{border-color:rgba(136,190,255,.62); color:#e8eeff}
+        .toggle-pass:focus-visible{outline:none; box-shadow:0 0 0 3px rgba(110,168,255,.2)}
         input:focus{border-color:rgba(136,190,255,.7); box-shadow:0 0 0 3px rgba(110,168,255,.16)}
         .field{margin-bottom:.88rem}
         button{
@@ -64,12 +74,38 @@
         </div>
         <div class="field">
             <label for="password" th:text="#{login.password}">Password</label>
-            <input type="password" id="password" name="password" autocomplete="current-password" required/>
+            <div class="password-wrap">
+                <input type="password" id="password" name="password" autocomplete="current-password" required/>
+                <button
+                    type="button"
+                    id="togglePassword"
+                    class="toggle-pass"
+                    aria-controls="password"
+                    aria-pressed="false"
+                    th:attr="title=#{login.password.show},aria-label=#{login.password.show}"
+                >👁</button>
+            </div>
         </div>
         <button type="submit" th:text="#{login.submit}">Sign in</button>
     </form>
     <p class="err" th:if="${param.error != null}" th:text="#{login.error}">Error</p>
-    <p class="hint" th:text="#{login.hint}">Hint</p>
 </div>
+<script th:inline="javascript">
+(() => {
+  const btn = document.getElementById('togglePassword');
+  const ipt = document.getElementById('password');
+  if (!btn || !ipt) return;
+  const txtShow = /*[[#{login.password.show}]]*/ 'Show password';
+  const txtHide = /*[[#{login.password.hide}]]*/ 'Hide password';
+  btn.addEventListener('click', () => {
+    const show = ipt.type === 'password';
+    ipt.type = show ? 'text' : 'password';
+    btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+    btn.setAttribute('title', show ? txtHide : txtShow);
+    btn.setAttribute('aria-label', show ? txtHide : txtShow);
+    btn.textContent = show ? '🙈' : '👁';
+  });
+})();
+</script>
 </body>
 </html>
