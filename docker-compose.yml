@@ -7,11 +7,12 @@ services:
       context: ./admin_server
       dockerfile: Dockerfile
     image: aiops-admin-server:local
+    restart: unless-stopped
     ports:
       - "${ADMIN_PORT:-3002}:3002"
     environment:
       ADMIN_USER: ${ADMIN_USER:-admin}
-      ADMIN_PASS: ${ADMIN_PASS:-changeme}
+      ADMIN_PASS: ${ADMIN_PASS:?set ADMIN_PASS in .env}
       # 可选：管理端「运行日志 AI 分析」计费用授权码 UUID（与 ADMIN_USER 无关）
       ADMIN_LOG_ANALYSIS_LICENSE: ${ADMIN_LOG_ANALYSIS_LICENSE:-}
       AIOPS_PUBLIC_BASE_URL: ${AIOPS_PUBLIC_BASE_URL:-}
@@ -20,6 +21,12 @@ services:
       JAVA_OPTS: ${JAVA_OPTS:-}
     volumes:
       - aiops_admin_data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3002/manage/login > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
 volumes:
   aiops_admin_data:

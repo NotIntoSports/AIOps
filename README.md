@@ -161,6 +161,11 @@ mvn spring-boot:run
 在**仓库根目录**（与 `docker-compose.yml` 同级）执行，需本机已安装 **Docker** 与 **Docker Compose**：
 
 ```bash
+cp .env.example .env
+# 必改：ADMIN_PASS
+```
+
+```bash
 export ADMIN_PASS=your-console-password
 # 可选：对外的控端 HTTPS 基址（无尾斜杠），供授权码与客户端访问
 # export AIOPS_PUBLIC_BASE_URL=https://api.example.com
@@ -170,6 +175,8 @@ docker compose up -d --build
 浏览器访问 **http://localhost:3002**（或改映射：`ADMIN_PORT=8080 docker compose up -d`）。**`ADMIN_USER`**、**`AIOPS_PUBLIC_BASE_URL`**、**`JAVA_OPTS`** 等可通过环境变量传入（见 `docker-compose.yml`）。可选 **`ADMIN_LOG_ANALYSIS_LICENSE`**：填入**管理端日志 AI 分析**专用授权码的 **UUID**，与终端用户额度分开计量。
 
 数据：**`aiops.db`** 与 **`runtime-repo`** 在容器内目录 **`/app/data`**，由命名卷 **`aiops_admin_data`** 持久化，删除容器通常不丢库。
+
+> 部署检查：`docker compose` 现已包含健康检查（`/manage/login`）；若 `docker compose ps` 显示 `unhealthy`，优先查看 `docker compose logs admin`。
 
 仅构建镜像：`docker build -t aiops-admin -f admin_server/Dockerfile admin_server`
 

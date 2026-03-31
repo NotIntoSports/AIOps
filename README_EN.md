@@ -135,6 +135,11 @@ If **`mvn compile`** on **JDK 25** fails with missing **Lombok** getters/builder
 From the **repo root** (next to `docker-compose.yml`), with Docker Engine + Compose installed:
 
 ```bash
+cp .env.example .env
+# Required: set ADMIN_PASS in .env
+```
+
+```bash
 export ADMIN_PASS=your-console-password
 # Optional: public control-plane base URL for auth packs / clients (no trailing slash)
 # export AIOPS_PUBLIC_BASE_URL=https://api.example.com
@@ -144,6 +149,8 @@ docker compose up -d --build
 Open **http://localhost:3002** (or set **`ADMIN_PORT`** to remap the host port). **`ADMIN_USER`**, **`AIOPS_PUBLIC_BASE_URL`**, **`JAVA_OPTS`**, optional **`ADMIN_LOG_ANALYSIS_LICENSE`** (dedicated UUID for `/manage/logs` AI analysis token accounting), etc. can be passed via env vars (see `docker-compose.yml`).
 
 The **`aiops.db`** SQLite file and **`runtime-repo`** files live under **`/app/data`** in the container, backed by the **`aiops_admin_data`** named volume.
+
+> Deployment check: `docker compose` now includes a healthcheck (`/manage/login`). If `docker compose ps` shows `unhealthy`, inspect `docker compose logs admin` first.
 
 Build image only: `docker build -t aiops-admin -f admin_server/Dockerfile admin_server`
 

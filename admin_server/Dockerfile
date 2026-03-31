@@ -11,10 +11,11 @@ FROM eclipse-temurin:25-jre-noble
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tini \
+    && apt-get install -y --no-install-recommends tini curl \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /src/target/admin-server-*.jar /app/app.jar
+COPY runtime-repo /app/data/runtime-repo
 
 EXPOSE 3002
 
