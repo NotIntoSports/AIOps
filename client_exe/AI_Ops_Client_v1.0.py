@@ -56,6 +56,9 @@ _STALL_SLOW_SECONDS = 30.0
 _CONTEXT_TOKEN_BUDGET_DEFAULT = 252_000
 _CONTEXT_AUTO_TRIM_TRIGGER_RATIO = 0.86
 _CONTEXT_AUTO_TRIM_TARGET_RATIO = 0.72
+# 每次 /v1/chat 默认只上传最近窗口，显著降低 token 消耗（本地完整会话仍保留）
+_CONTEXT_UPLOAD_TOKEN_BUDGET_DEFAULT = 48_000
+_CONTEXT_UPLOAD_KEEP_LAST_MESSAGES = 12
 
 
 def _estimate_v1_chat_json_size(messages: list[dict[str, Any]], license_id: str, mac: str) -> int:
@@ -204,6 +207,35 @@ def rough_token_estimate_from_messages(messages: list[dict[str, Any]]) -> int:
         if isinstance(m, dict):
             total_b += _message_payload_utf8_bytes(m)
     return max(1, int(total_b / 2.5))
+
+
+def _select_recent_messages_by_token_budget(
+    messages: list[dict[str, Any]],
+    budget_tokens: int,
+    keep_last: int = _CONTEXT_UPLOAD_KEEP_LAST_MESSAGES,
+) -> tuple[list[dict[str, Any]], int]:
+    """保留最近消息窗口，控制上传 token。返回(选择后的消息, 丢弃条数)。"""
+    if not messages:
+        return [], 0
+    budget = max(1, int(budget_tokens))
+    n = len(messages)
+    picked_rev: list[dict[str, Any]] = []
+    used = 0
+    for i in range(n - 1, -1, -1):
+        m = messages[i]
+        mt = max(1, int(_message_payload_utf8_bytes(m) / 2.5))
+        must_keep = i >= max(0, n - max(1, keep_last))
+        if must_keep or (used + mt <= budget):
+            picked_rev.append(m)
+            used += mt
+        else:
+            break
+    picked = list(reversed(picked_rev))
+    # 若窗口开头落在 tool，移除孤立 tool，避免语义断裂
+    while picked and picked[0].get("role") == "tool":
+        picked.pop(0)
+    dropped = max(0, n - len(picked))
+    return picked, dropped
 
 
 # 对话工具链中正在执行的 SSH，用于「中断」时强制 close 以跳出 sudo 等阻塞
@@ -1030,6 +1062,7 @@ class AiOpsClientApp:
         self._uiq: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.chat_messages: list[dict[str, Any]] = []
         self._context_token_budget: int = _CONTEXT_TOKEN_BUDGET_DEFAULT
+        self._context_upload_token_budget: int = _CONTEXT_UPLOAD_TOKEN_BUDGET_DEFAULT
         self._ctx_last_shown_rough: int = -1
         self._ctx_last_pct: float = -1.0
         self._ctx_hover_win: Any = None
@@ -2986,7 +3019,29 @@ class AiOpsClientApp:
     def _messages_for_chat_api(self) -> list[dict[str, Any]]:
         """在发往控端 /v1/chat 的消息前注入本机集群摘要（不含密码），否则模型看不到界面配置。"""
         prefix = self._chat_system_prefix_list()
-        full = prefix + self.chat_messages
+        body_budget = max(2000, int(self._context_upload_token_budget) - rough_token_estimate_from_messages(prefix))
+        body_msgs, dropped_cnt = _select_recent_messages_by_token_budget(
+            self.chat_messages,
+            budget_tokens=body_budget,
+            keep_last=_CONTEXT_UPLOAD_KEEP_LAST_MESSAGES,
+        )
+        if dropped_cnt > 0 and not getattr(self, "_context_window_warned", False):
+            self._context_window_warned = True
+            try:
+                self._uiq.put(
+                    (
+                        "log",
+                        self._tr(
+                            "chat.context.windowed",
+                            dropped=dropped_cnt,
+                            budget=int(self._context_upload_token_budget),
+                        ),
+                        "info",
+                    )
+                )
+            except Exception:
+                pass
+        full = prefix + body_msgs
         compact, trimmed = self._compact_messages_for_upstream(full)
         if trimmed and not getattr(self, "_context_trim_warned", False):
             self._context_trim_warned = True
@@ -3018,6 +3073,7 @@ class AiOpsClientApp:
     def _run_chat_tool_loop(self, user_text: str, pending_images: list[Image.Image], base: str, license_id: str) -> None:
         try:
             self._context_trim_warned = False
+            self._context_window_warned = False
             if pending_images:
                 parts: list[dict[str, Any]] = []
                 if user_text:

@@ -256,6 +256,25 @@
 - `client_exe/ui_i18n.py`
 - `client_exe/client_file_log.py`（新）
 
+## 2026-03-31（部署默认值与对话上传成本优化）
+
+### 关键变更
+1. **部署初始密码统一**
+   - `.env.example` 默认 `ADMIN_PASS` 调整为 `admin123`。
+   - `application.properties` 中 `aiops.manage.password` 的环境变量回退值调整为 `admin123`，避免未注入环境变量时为空密码。
+   - 中英文 README 的 Docker 初始步骤同步说明默认密码为 `admin123`（建议首启后改密）。
+2. **客户端上传窗口优化（降 token）**
+   - 对话请求改为“最近窗口 + 最少保留最近 N 条”上传策略，避免每轮几乎全量上下文上送导致 token 快速消耗。
+   - 新增窗口化提示文案 `chat.context.windowed`（zh/en）。
+
+### 涉及文件
+- `.env.example`
+- `admin_server/src/main/resources/application.properties`
+- `README.md`
+- `README_EN.md`
+- `client_exe/AI_Ops_Client_v1.0.py`
+- `client_exe/ui_i18n.py`
+
 ---
 
 *修改架构或协议时请同步更新本文件。*

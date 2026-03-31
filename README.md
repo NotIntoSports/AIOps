@@ -162,7 +162,7 @@ mvn spring-boot:run
 
 ```bash
 cp .env.example .env
-# 必改：ADMIN_PASS
+# 默认 ADMIN_PASS=admin123（建议首启后立即修改）
 ```
 
 ```bash

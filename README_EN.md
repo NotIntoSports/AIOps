@@ -136,7 +136,7 @@ From the **repo root** (next to `docker-compose.yml`), with Docker Engine + Comp
 
 ```bash
 cp .env.example .env
-# Required: set ADMIN_PASS in .env
+# Default ADMIN_PASS=admin123 (recommended to change after first start)
 ```
 
 ```bash

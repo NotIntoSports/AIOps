@@ -94,6 +94,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "chat.context.trimmed": (
             "【体积优化】发往服务器的对话 JSON 已超过安全阈值，已自动压缩：去掉历史消息中的附图、缩短较早的工具输出与长文本，必要时丢弃最早对话轮次，以降低触发上游「单请求约 6MB」限制的风险。"
         ),
+        "chat.context.windowed": (
+            "【上下文上传优化】为降低 token 消耗，本轮仅上传最近窗口（预算约 {budget:,} tokens），已省略较早消息 {dropped} 条。"
+        ),
         "chat.context.auto_trimmed": (
             "【上下文】本地对话（含 system 前缀粗算）已超过阈值，已自动丢弃部分最早消息以接近目标占用；模型与上游仍有各自长度限制。"
         ),
@@ -256,6 +259,9 @@ STRINGS: dict[str, dict[str, str]] = {
         ),
         "chat.context.trimmed": (
             "[Size guard] Outbound chat JSON exceeded a safe limit; trimmed historical images, shortened older tool/text output, and may drop oldest turns to reduce ~6MB upstream request errors."
+        ),
+        "chat.context.windowed": (
+            "[Context upload optimization] To reduce token cost, this round sends only a recent window (~{budget:,} tokens); omitted {dropped} older message(s)."
         ),
         "chat.context.auto_trimmed": (
             "[Context] Local history (incl. system prefix, rough estimate) passed the threshold; oldest messages were dropped toward the target. Model/upstream limits still apply."
