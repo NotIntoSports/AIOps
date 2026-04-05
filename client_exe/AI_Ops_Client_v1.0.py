@@ -270,6 +270,8 @@ def _drain_ssh_stdin_to_channel(ch: Any, q: queue.Queue) -> None:
 
 def decode_auth_pack(packed: str, locale: str | None = None) -> Tuple[str, str]:
     """Base64(server_url + '|' + license_uuid) -> (base_url, license_id)."""
+    from urllib.parse import urlparse
+
     loc = locale or "zh"
     raw = base64.b64decode(packed.strip().encode("ascii"), validate=False).decode("utf-8")
     if "|" not in raw:
@@ -279,6 +281,17 @@ def decode_auth_pack(packed: str, locale: str | None = None) -> Tuple[str, str]:
     license_id = lid.strip()
     if not base or not license_id:
         raise ValueError(uil.t(loc, "err.decode.incomplete"))
+    parsed = urlparse(base)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(uil.t(loc, "err.decode.bad_url"))
+    host = parsed.hostname
+    if host.count(".") == 3 and host.replace(".", "").isdigit():
+        try:
+            octets = [int(p) for p in host.split(".")]
+        except ValueError:
+            octets = []
+        if len(octets) == 4 and any(n < 0 or n > 255 for n in octets):
+            raise ValueError(uil.t(loc, "err.decode.bad_ip"))
     return base, license_id
 
 
@@ -2043,20 +2056,53 @@ class AiOpsClientApp:
         loc = self._ui_locale
         uiq = self._uiq
 
+        err_holder: list[str | None] = [None]
+
         def runner() -> None:
+            # PyInstaller --noconsole can make std streams None on some machines.
+            # Uvicorn logging formatter expects isatty/write, so provide devnull fallback.
+            if sys.stdout is None:
+                try:
+                    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+                except Exception:
+                    pass
+            if sys.stderr is None:
+                try:
+                    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+                except Exception:
+                    pass
             try:
-                mcp.run(transport="sse", host=bind_host, port=port, show_banner=False)
+                mcp.run(
+                    transport="sse",
+                    host=bind_host,
+                    port=port,
+                    show_banner=False,
+                    uvicorn_config={"log_config": None},
+                )
             except OSError as e:
+                err_holder[0] = str(e)
                 uiq.put(("log", uil.t(loc, "mcp.sse.fail_bind", err=str(e), url=url), "error"))
             except Exception as e:
+                err_holder[0] = str(e)
                 uiq.put(("log", uil.t(loc, "mcp.sse.fail", err=str(e)), "error"))
 
         threading.Thread(target=runner, daemon=True, name="aiops-mcp-sse").start()
         self.root.after(80, self._refresh_mcp_panel)
-        self.root.after(
-            500,
-            lambda: self._append_log(self._tr("mcp.sse.started", url=url) + " " + self._tr("mcp.sse.hint"), False),
-        )
+
+        def _probe_mcp_port_and_log(attempt: int = 0) -> None:
+            if err_holder[0] is not None:
+                return
+            probe_host = "127.0.0.1" if bind_host in ("0.0.0.0", "::", "") else bind_host
+            try:
+                with socket.create_connection((probe_host, port), timeout=1.2):
+                    pass
+            except OSError:
+                if attempt < 10:
+                    self.root.after(400, lambda a=attempt + 1: _probe_mcp_port_and_log(a))
+                return
+            self._append_log(self._tr("mcp.sse.started", url=url) + " " + self._tr("mcp.sse.hint"), False)
+
+        self.root.after(500, lambda: _probe_mcp_port_and_log(0))
 
     def _tr(self, key: str, **kwargs: Any) -> str:
         return uil.t(self._ui_locale, key, **kwargs)

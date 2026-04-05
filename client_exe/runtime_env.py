@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +19,20 @@ import requests
 
 LogFn = Callable[[str], None]
 ProgressFn = Callable[[int, int], None]
+
+
+def _reject_manifest_if_html(text: str, base_url: str) -> None:
+    t = text.lstrip()
+    if not (t[:9].lower().startswith("<!doctype") or t[:5].lower() == "<html"):
+        return
+    m = re.search(r"<title[^>]*>\s*([^<]{0,240})", text, re.I | re.S)
+    title = m.group(1).strip().replace("\n", " ") if m else ""
+    hint = f"（页面标题含: {title!r}）" if title else ""
+    raise ValueError(
+        "控端返回了 HTML 而不是 JSON，说明请求没有进到 AI-Ops 管理端的 /api/sys/manifest。"
+        f"{hint} 请检查：① 内网穿透/Nginx 是否把「整路径」转发到 Spring（例如不只是首页）；"
+        f"② 浏览器打开 {base_url.rstrip('/')}/api/sys/manifest 必须能看到 JSON。"
+    )
 
 
 def exe_dir() -> Path:
@@ -51,6 +67,17 @@ def check_network_reachable(base_url: str, timeout: float = 12.0) -> Optional[st
         r = requests.get(f"{base_url.rstrip('/')}/api/sys/manifest", timeout=timeout)
         if r.status_code != 200:
             return f"无法拉取 manifest（HTTP {r.status_code}），请检查控端地址与防火墙。"
+        body = (r.text or "").strip()
+        if not body:
+            return (
+                "manifest 响应体为空（HTTP 200）：多为反向代理/内网穿透未把请求转到 AI-Ops 管理端，"
+                "或命中了错误的上游服务。请用浏览器打开 "
+                f"{base_url.rstrip('/')}/api/sys/manifest 确认能看到 JSON。"
+            )
+        try:
+            _reject_manifest_if_html(body, base_url)
+        except ValueError as e:
+            return str(e)
     except requests.RequestException as e:
         return f"网络不可达或 TLS 失败: {e}"
     return None
@@ -59,7 +86,21 @@ def check_network_reachable(base_url: str, timeout: float = 12.0) -> Optional[st
 def fetch_manifest(base_url: str) -> dict[str, Any]:
     r = requests.get(f"{base_url.rstrip('/')}/api/sys/manifest", timeout=30)
     r.raise_for_status()
-    return r.json()
+    text = (r.text or "").strip()
+    if not text:
+        raise ValueError(
+            "manifest 响应体为空（HTTP 200）：请检查内网穿透/反代是否完整转发到管理端，"
+            "并确认管理端已启动；浏览器访问同一 URL 应返回 JSON（即使无组件也至少有 version/artifacts）。"
+        )
+    _reject_manifest_if_html(text, base_url)
+    try:
+        out = json.loads(text)
+    except json.JSONDecodeError as e:
+        head = text[:160].replace("\n", " ")
+        raise ValueError(f"manifest 不是合法 JSON（{e}），响应开头: {head!r}") from e
+    if not isinstance(out, dict):
+        raise ValueError("manifest 顶层必须是 JSON 对象")
+    return out
 
 
 def _md5_file(path: Path) -> str:

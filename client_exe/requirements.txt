@@ -6,3 +6,4 @@ paramiko>=3.4.0
 cryptography>=42.0.0
 websocket-client>=1.7.0
 windnd>=1.0.7
+pywebview>=5.1

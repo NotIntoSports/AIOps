@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI-Ops Pro</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <header class="window-titlebar">
+    <div id="titlebarBrand" class="titlebar-brand pywebview-drag-region">
+      <img src="logo.png" alt="" class="title-logo" width="24" height="24" />
+      <span class="window-title">AI-Ops Pro</span>
+    </div>
+    <div class="window-controls">
+      <button type="button" class="win-btn" id="btnWinMin" title="最小化">─</button>
+      <button type="button" class="win-btn" id="btnWinMax" title="最大化/还原">□</button>
+      <button type="button" class="win-btn win-close" id="btnWinClose" title="关闭">×</button>
+    </div>
+  </header>
+  <div class="app">
+    <aside class="left-nav">
+      <div class="brand brand-with-logo">
+        <img src="logo.png" alt="" class="sidebar-logo" width="32" height="32" />
+        <span>SSH日常助手</span>
+      </div>
+      <div class="nav-items">
+        <button class="nav-btn active">控制台</button>
+        <button class="nav-btn">资产</button>
+      </div>
+      <div class="sidebar-session-panel">
+        <div class="sidebar-section-title"><span>会话列表</span></div>
+        <button type="button" id="btnNewSession" class="btn-new-session">+ 新建会话</button>
+        <div id="sessionListSidebar" class="session-list"></div>
+      </div>
+    </aside>
+
+    <main class="main-panel">
+      <header class="top-bar card">
+        <div id="authSection" class="auth-block">
+          <div class="row">
+            <label for="authPack">授权码</label>
+            <input id="authPack" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴授权码…" />
+            <button id="btnLogin" type="button" class="btn-primary">登录并自检</button>
+          </div>
+        </div>
+        <div id="sessionSection" class="auth-block is-hidden">
+          <div class="row session-toolbar">
+            <span class="session-label">当前会话</span>
+            <button id="btnLogout" type="button" class="btn-ghost">退出登录</button>
+          </div>
+        </div>
+        <div id="statusLine" class="status"></div>
+      </header>
+
+      <section class="content-grid">
+        <div class="card chat-area">
+          <div class="card-title">运行日志</div>
+          <div class="ops-tools">
+            <div class="ssh-live">
+              <div class="tool-title">SSH实时</div>
+              <div class="tool-row">
+                <select id="sshTarget"></select>
+                <input id="sshCmd" type="text" placeholder="实时命令，例如: tail -f /var/log/syslog" />
+                <button id="btnSshRun" class="btn-primary">执行</button>
+                <button id="btnSshStop" class="btn-ghost">中断</button>
+              </div>
+            </div>
+            <div class="screen-tools">
+              <div class="tool-title">截图 / 分析</div>
+              <div class="tool-row">
+                <button id="btnCapture" class="btn-ghost">隐藏截图</button>
+                <button id="btnAnalyze" class="btn-primary">分析图片</button>
+              </div>
+              <img id="screenPreview" class="screen-preview" alt="screen preview" />
+            </div>
+          </div>
+          <div id="logView" class="log-view"></div>
+          <div class="ctx-meter-row" id="ctxMeterRow">
+            <div class="ctx-label" id="ctxLabel">上下文 0%</div>
+            <div class="ctx-track">
+              <div class="ctx-fill" id="ctxFill" style="width:0%"></div>
+            </div>
+          </div>
+          <div class="chat-row">
+            <input id="chatInput" type="text" placeholder="输入对话或命令..." />
+            <button id="btnSend" class="btn-primary">发送</button>
+          </div>
+        </div>
+
+        <div class="card right-pane">
+          <div class="card-title">连接状态</div>
+          <div id="statusPanel" class="kv-list"></div>
+          <hr class="sep" />
+          <div class="card-title">集群管理</div>
+          <div class="cluster-form">
+            <input id="clusterAlias" type="text" placeholder="别名（node）" />
+            <input id="clusterHost" type="text" placeholder="主机/IP" />
+            <input id="clusterPort" type="number" placeholder="端口" value="22" />
+            <input id="clusterUser" type="text" placeholder="用户（root）" value="root" />
+            <input id="clusterPass" type="password" placeholder="密码（可选，保存到本机加密库）" />
+            <button id="btnClusterAdd" class="btn-primary">添加主机</button>
+          </div>
+          <div class="cluster-ops">
+            <button id="btnClusterTest" class="btn-ghost">检测连通</button>
+            <button id="btnMcpTest" class="btn-ghost">MCP测集群</button>
+          </div>
+          <div class="exec-row">
+            <input id="clusterCmd" type="text" placeholder="批量命令，例如: hostname && uptime" />
+            <button id="btnClusterExec" class="btn-primary">批量执行</button>
+          </div>
+          <div id="clusterList" class="cluster-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="logoutModal" class="modal-overlay is-hidden" role="presentation" aria-hidden="true">
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="logoutModalTitle">
+      <div id="logoutModalTitle" class="modal-title">退出登录</div>
+      <p class="modal-text">确定要退出当前会话吗？本地将清除当前登录状态。</p>
+      <div class="modal-actions">
+        <button type="button" id="btnLogoutCancel" class="btn-ghost">取消</button>
+        <button type="button" id="btnLogoutConfirm" class="btn-primary">确定退出</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

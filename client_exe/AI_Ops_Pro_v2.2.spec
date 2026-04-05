@@ -3,7 +3,18 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('cleaner.py', '.')]
 binaries = []
-hiddenimports = ['runtime_env', 'local_vault', 'cryptography', 'ui_i18n', 'playwright.sync_api', 'websocket', 'websocket_client']
+hiddenimports = [
+    'runtime_env',
+    'local_vault',
+    'client_file_log',
+    'server_assets_api',
+    'cryptography',
+    'ui_i18n',
+    'windnd',
+    'paramiko',
+    'playwright.sync_api',
+    'websocket',
+]
 tmp_ret = collect_all('fastmcp')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
