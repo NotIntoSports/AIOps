@@ -24,11 +24,23 @@ import time
 import uuid
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Callable, Tuple
+from typing import Any, Callable
 
 import requests
 from PIL import Image, ImageGrab
 
+from auth_pack_utils import decode_auth_pack
+from chat_payload_utils import (
+    deep_copy_json as _deep_copy_json,
+    drop_oldest_chat_turn as _drop_oldest_chat_turn,
+    drop_oldest_turn_after_system as _drop_oldest_turn_after_system,
+    estimate_v1_chat_json_size as _estimate_v1_chat_json_size,
+    rough_token_estimate_from_messages,
+    select_recent_messages_by_token_budget as _select_recent_messages_by_token_budget,
+    shorten_old_text_messages as _shorten_old_text_messages,
+    shorten_oldest_large_tool as _shorten_oldest_large_tool,
+    strip_historical_images_for_api as _strip_historical_images_for_api,
+)
 import client_file_log as cfl
 import local_vault as lv
 import runtime_env as ren
@@ -61,183 +73,6 @@ _CONTEXT_UPLOAD_TOKEN_BUDGET_DEFAULT = 48_000
 _CONTEXT_UPLOAD_KEEP_LAST_MESSAGES = 12
 
 
-def _estimate_v1_chat_json_size(messages: list[dict[str, Any]], license_id: str, mac: str) -> int:
-    try:
-        payload = {"licenseId": license_id, "mac": mac, "messages": messages}
-        return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-    except Exception:
-        return 10**9
-
-
-def _deep_copy_json(obj: Any) -> Any:
-    try:
-        return json.loads(json.dumps(obj, ensure_ascii=False))
-    except Exception:
-        return obj
-
-
-def _strip_historical_images_for_api(messages: list[dict[str, Any]]) -> None:
-    """保留最近一条 user 多模态中的图片，更早轮次中的图改为占位文本，显著减小 JSON。"""
-    user_idx = [i for i, m in enumerate(messages) if m.get("role") == "user"]
-    if len(user_idx) < 1:
-        return
-    for ui in user_idx[:-1]:
-        m = messages[ui]
-        c = m.get("content")
-        if not isinstance(c, list):
-            continue
-        new_parts: list[dict[str, Any]] = []
-        changed = False
-        for p in c:
-            if not isinstance(p, dict):
-                continue
-            if p.get("type") == "image_url":
-                new_parts.append({"type": "text", "text": "[historical image omitted for request size]"})
-                changed = True
-            else:
-                new_parts.append(p)
-        if changed:
-            m["content"] = new_parts
-
-
-def _shorten_oldest_large_tool(messages: list[dict[str, Any]], max_len: int) -> bool:
-    for m in messages:
-        if m.get("role") != "tool":
-            continue
-        c = m.get("content")
-        if not isinstance(c, str) or len(c) <= max_len:
-            continue
-        head = max_len // 2
-        tail = max_len - head
-        m["content"] = (
-            c[:head] + f"\n…[truncated {len(c) - max_len} chars from tool output]…\n" + c[-tail:]
-        )
-        return True
-    return False
-
-
-def _shorten_old_text_messages(messages: list[dict[str, Any]], keep_last: int, cap: int) -> bool:
-    candidates = [
-        i
-        for i, m in enumerate(messages)
-        if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)
-    ]
-    if len(candidates) <= keep_last:
-        return False
-    did = False
-    for idx in candidates[:-keep_last]:
-        m = messages[idx]
-        t = m.get("content")
-        if isinstance(t, str) and len(t) > cap:
-            half = cap // 2
-            m["content"] = t[:half] + "\n…[truncated]\n" + t[-half:]
-            did = True
-    return did
-
-
-def _drop_oldest_turn_after_system(messages: list[dict[str, Any]]) -> bool:
-    """删掉两条 system 之后最早的一轮（user / assistant[+tool_calls] / tool*）。"""
-    if len(messages) <= 2:
-        return False
-    i = 2
-    if i >= len(messages):
-        return False
-    role = messages[i].get("role")
-    if role == "user":
-        del messages[i]
-        return True
-    if role == "assistant":
-        del messages[i]
-        while i < len(messages) and messages[i].get("role") == "tool":
-            del messages[i]
-        return True
-    if role == "tool":
-        del messages[i]
-        return True
-    return False
-
-
-def _drop_oldest_chat_turn(messages: list[dict[str, Any]]) -> bool:
-    """仅针对 chat_messages（无前置 system）：丢弃最早一轮。"""
-    if not messages:
-        return False
-    role = messages[0].get("role")
-    if role == "user":
-        del messages[0]
-        return True
-    if role == "assistant":
-        del messages[0]
-        while messages and messages[0].get("role") == "tool":
-            del messages[0]
-        return True
-    if role == "tool":
-        del messages[0]
-        return True
-    return False
-
-
-def _message_payload_utf8_bytes(m: dict[str, Any]) -> int:
-    n = 0
-    c = m.get("content")
-    if isinstance(c, str):
-        n += len(c.encode("utf-8"))
-    elif isinstance(c, list):
-        for p in c:
-            if not isinstance(p, dict):
-                continue
-            if p.get("type") == "text":
-                n += len(str(p.get("text", "")).encode("utf-8"))
-            elif p.get("type") == "image_url":
-                u = p.get("image_url")
-                if isinstance(u, dict):
-                    n += len(str(u.get("url", "")).encode("utf-8"))
-    tcs = m.get("tool_calls")
-    if tcs:
-        try:
-            n += len(json.dumps(tcs, ensure_ascii=False).encode("utf-8"))
-        except Exception:
-            n += 400
-    return n
-
-
-def rough_token_estimate_from_messages(messages: list[dict[str, Any]]) -> int:
-    """UTF-8 字节 / 2.5 ≈ token 粗算（中英混合偏保守，用于进度环与自动裁剪阈值）。"""
-    total_b = 0
-    for m in messages:
-        if isinstance(m, dict):
-            total_b += _message_payload_utf8_bytes(m)
-    return max(1, int(total_b / 2.5))
-
-
-def _select_recent_messages_by_token_budget(
-    messages: list[dict[str, Any]],
-    budget_tokens: int,
-    keep_last: int = _CONTEXT_UPLOAD_KEEP_LAST_MESSAGES,
-) -> tuple[list[dict[str, Any]], int]:
-    """保留最近消息窗口，控制上传 token。返回(选择后的消息, 丢弃条数)。"""
-    if not messages:
-        return [], 0
-    budget = max(1, int(budget_tokens))
-    n = len(messages)
-    picked_rev: list[dict[str, Any]] = []
-    used = 0
-    for i in range(n - 1, -1, -1):
-        m = messages[i]
-        mt = max(1, int(_message_payload_utf8_bytes(m) / 2.5))
-        must_keep = i >= max(0, n - max(1, keep_last))
-        if must_keep or (used + mt <= budget):
-            picked_rev.append(m)
-            used += mt
-        else:
-            break
-    picked = list(reversed(picked_rev))
-    # 若窗口开头落在 tool，移除孤立 tool，避免语义断裂
-    while picked and picked[0].get("role") == "tool":
-        picked.pop(0)
-    dropped = max(0, n - len(picked))
-    return picked, dropped
-
-
 # 对话工具链中正在执行的 SSH，用于「中断」时强制 close 以跳出 sudo 等阻塞
 _ACTIVE_SSH_CLIENT: Any = None
 # 流式 SSH（PTY）时 GUI 将按键写入此队列，工作线程写入 channel.stdin
@@ -266,33 +101,6 @@ def _drain_ssh_stdin_to_channel(ch: Any, q: queue.Queue) -> None:
                 b = b[n:]
     except Exception:
         return
-
-
-def decode_auth_pack(packed: str, locale: str | None = None) -> Tuple[str, str]:
-    """Base64(server_url + '|' + license_uuid) -> (base_url, license_id)."""
-    from urllib.parse import urlparse
-
-    loc = locale or "zh"
-    raw = base64.b64decode(packed.strip().encode("ascii"), validate=False).decode("utf-8")
-    if "|" not in raw:
-        raise ValueError(uil.t(loc, "err.decode"))
-    url, lid = raw.split("|", 1)
-    base = url.strip().rstrip("/")
-    license_id = lid.strip()
-    if not base or not license_id:
-        raise ValueError(uil.t(loc, "err.decode.incomplete"))
-    parsed = urlparse(base)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError(uil.t(loc, "err.decode.bad_url"))
-    host = parsed.hostname
-    if host.count(".") == 3 and host.replace(".", "").isdigit():
-        try:
-            octets = [int(p) for p in host.split(".")]
-        except ValueError:
-            octets = []
-        if len(octets) == 4 and any(n < 0 or n > 255 for n in octets):
-            raise ValueError(uil.t(loc, "err.decode.bad_ip"))
-    return base, license_id
 
 
 def resource_path(rel: str) -> str:

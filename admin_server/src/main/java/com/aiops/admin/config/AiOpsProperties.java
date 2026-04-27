@@ -37,6 +37,12 @@ public class AiOpsProperties {
         private String username = "admin";
         /** 管理后台登录密码（浏览器或 Basic / X-Admin-Password）。 */
         private String password = "";
+        /** 是否允许通过 X-Admin-User / X-Admin-Password 进行管理端鉴权。 */
+        private boolean allowHeaderCredentials = true;
+        /** 连续登录失败多少次后临时锁定来源（按 IP 维度）。 */
+        private int loginMaxAttempts = 6;
+        /** 登录失败触发锁定后的持续时间（秒）。 */
+        private int loginLockSeconds = 120;
         /**
          * 「运行日志 AI 分析」消耗的 TOKEN 计入该授权码（UUID，与客户端授权码同源表）。
          * 在管理台生成一条高额度专用码，将 UUID 填在此处；未配置则无法调用分析接口。

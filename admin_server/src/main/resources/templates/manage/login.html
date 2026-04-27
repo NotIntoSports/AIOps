@@ -88,7 +88,8 @@
         </div>
         <button type="submit" th:text="#{login.submit}">Sign in</button>
     </form>
-    <p class="err" th:if="${param.error != null}" th:text="#{login.error}">Error</p>
+    <p class="err" th:if="${param.locked != null}" th:text="#{login.error.locked}">Too many failed attempts</p>
+    <p class="err" th:if="${param.error != null and param.locked == null}" th:text="#{login.error}">Error</p>
 </div>
 <script th:inline="javascript">
 (() => {

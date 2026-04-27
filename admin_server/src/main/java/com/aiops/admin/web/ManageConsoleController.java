@@ -12,6 +12,7 @@ import com.aiops.admin.repo.AuthCodeRepository;
 import com.aiops.admin.repo.ModelUsageStatRepository;
 import com.aiops.admin.service.AdminErrorLogService;
 import com.aiops.admin.service.AuthCodeService;
+import com.aiops.admin.service.ManageLoginAttemptService;
 import com.aiops.admin.service.ManageLogAnalysisService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -48,6 +49,7 @@ public class ManageConsoleController {
     private final AuthCodeService authCodeService;
     private final AdminErrorLogService adminErrorLogService;
     private final ManageLogAnalysisService manageLogAnalysisService;
+    private final ManageLoginAttemptService manageLoginAttemptService;
     private final AiOpsProperties aiOpsProperties;
     private final PublicBaseUrlService publicBaseUrlService;
     private static final int USAGE_PAGE_SIZE = 4;
@@ -61,16 +63,23 @@ public class ManageConsoleController {
     public String login(
             @RequestParam("username") String username,
             @RequestParam("password") String password,
+            jakarta.servlet.http.HttpServletRequest request,
             jakarta.servlet.http.HttpSession session
     ) {
+        String source = loginSourceKey(request);
+        if (manageLoginAttemptService.isLocked(source)) {
+            return "redirect:/manage/login?error=1&locked=1";
+        }
         var m = aiOpsProperties.getManage();
         String cu = m.getUsername() != null ? m.getUsername().trim() : "";
         String cp = m.getPassword() != null ? m.getPassword() : "";
         if (!cp.isBlank() && cu.equals(username != null ? username.trim() : "") && cp.equals(password != null ? password : "")) {
+            manageLoginAttemptService.recordSuccess(source);
             session.setAttribute("MANAGE_AUTH", Boolean.TRUE);
             session.setAttribute("MANAGE_USER", cu);
             return "redirect:/manage";
         }
+        manageLoginAttemptService.recordFailure(source);
         return "redirect:/manage/login?error=1";
     }
 
@@ -498,6 +507,21 @@ public class ManageConsoleController {
         row.put("lifetimeUsedTokens", code.getLifetimeUsedTokens());
         row.put("createdAtText", code.getCreatedAt() != null ? HEARTBEAT_FMT.format(code.getCreatedAt()) : null);
         return row;
+    }
+
+    private static String loginSourceKey(jakarta.servlet.http.HttpServletRequest request) {
+        if (request == null) {
+            return "unknown";
+        }
+        String xff = request.getHeader("X-Forwarded-For");
+        if (xff != null && !xff.isBlank()) {
+            String first = xff.split(",")[0].trim();
+            if (!first.isBlank()) {
+                return first;
+            }
+        }
+        String remote = request.getRemoteAddr();
+        return remote != null && !remote.isBlank() ? remote.trim() : "unknown";
     }
 
     private boolean isOnline(AuthCode code, Instant now) {

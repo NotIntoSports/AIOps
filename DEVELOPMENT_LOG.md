@@ -156,6 +156,7 @@
 
 | 日期 | 摘要 |
 |------|------|
+| **2026-04-27** | 第一阶段优化包：客户端拆分 `auth_pack_utils.py` / `chat_payload_utils.py` 并补充 `client_exe/tests` 最小单测；管理端新增登录失败限流与短时锁定（IP 维度）、头部口令鉴权开关（默认开启），默认密码策略保持不变。 |
 | **2026-04-03** | **Web 客户端**：`/v1/chat` 按控端 **`ok`/`content`/`toolCalls`** 解析（修复误用 `choices`）；**多会话**（每会话独立日志与对话）；**上下文自动摘要**；主区布局防日志挤掉输入框；**PyInstaller** 产出 `client_exe/dist/AI_Ops_Web_v2.2.exe`。 |
 | **2026-04** | 新增 **PyWebView Web 客户端**（`AI_Ops_Web_Client.py`、`webui/`、`AI_Ops_Web_v2.2.spec`）；自定义图标与无边框标题栏；**控端 URL 在 Web UI 脱敏**；文档 `WEB_SHELL_README.md`。 |
 | **2026-03-31** | 客户端：上下文环、自动裁剪、`client_file_log`、403 不强制退出、集群别名递增等（Tk）。管理端：默认密码与 `application.properties`、对话上传窗口降 token。 |

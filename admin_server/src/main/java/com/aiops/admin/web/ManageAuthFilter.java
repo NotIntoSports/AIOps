@@ -14,6 +14,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Base64;
 
 @Component
@@ -65,13 +66,15 @@ public class ManageAuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        String xu = request.getHeader("X-Admin-User");
-        String xp = request.getHeader("X-Admin-Password");
-        if (xu != null && xp != null
-                && configuredUser.equals(xu.trim())
-                && configuredPass.equals(xp)) {
-            filterChain.doFilter(request, response);
-            return;
+        if (m.isAllowHeaderCredentials()) {
+            String xu = request.getHeader("X-Admin-User");
+            String xp = request.getHeader("X-Admin-Password");
+            if (xu != null && xp != null
+                    && secureEquals(configuredUser, xu.trim())
+                    && secureEquals(configuredPass, xp)) {
+                filterChain.doFilter(request, response);
+                return;
+            }
         }
 
         HttpSession session = request.getSession(false);
@@ -96,9 +99,15 @@ public class ManageAuthFilter extends OncePerRequestFilter {
             }
             String u = raw.substring(0, idx);
             String p = raw.substring(idx + 1);
-            return configuredUser.equals(u) && configuredPass.equals(p);
+            return secureEquals(configuredUser, u) && secureEquals(configuredPass, p);
         } catch (IllegalArgumentException e) {
             return false;
         }
+    }
+
+    private static boolean secureEquals(String expected, String actual) {
+        byte[] a = (expected != null ? expected : "").getBytes(StandardCharsets.UTF_8);
+        byte[] b = (actual != null ? actual : "").getBytes(StandardCharsets.UTF_8);
+        return MessageDigest.isEqual(a, b);
     }
 }
